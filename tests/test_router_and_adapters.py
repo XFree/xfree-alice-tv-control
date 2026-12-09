@@ -636,4 +636,52 @@ def test_playback_waiter_strategies_and_selection() -> None:
         assert res_ma.ready is True
         assert res_ma.strategy == "media_player_state"
 
+        # Unified mute_before_play / unmute_after_seek across local & cloud strategies
+        recorded: list[tuple[str, str, dict, dict]] = []
+
+        class FakeServices:
+            async def async_call(self, domain, service, service_data=None, target=None, blocking=False):
+                recorded.append((domain, service, dict(service_data or {}), dict(target or {})))
+
+        hass.services = FakeServices()
+        hass.states._map["media_player.airplay"] = FakeState(
+            "idle", {"supported_features": 8, "is_volume_muted": False}, "t0"
+        )
+        ctx_ma = waiters.WaitContext(entity_id="media_player.airplay", post_seek_unmute_delay=0.0)
+        assert await ma_waiter.mute_before_play(hass, ctx_ma) is True
+        await ma_waiter.unmute_after_seek(hass, ctx_ma)
+        assert recorded[0] == (
+            "media_player",
+            "volume_mute",
+            {"is_volume_muted": True},
+            {"entity_id": "media_player.airplay"},
+        )
+        assert recorded[1] == (
+            "media_player",
+            "volume_mute",
+            {"is_volume_muted": False},
+            {"entity_id": "media_player.airplay"},
+        )
+
+        # Cloud speaker uses native Alice voice mute/unmute preserving real volume
+        recorded.clear()
+        cloud_waiter = waiters.CloudYandexSpeakerWaiter(
+            post_mute_gap=0.0, post_seek_unmute_delay=0.0
+        )
+        ctx_cloud = waiters.WaitContext(entity_id="media_player.irbis")
+        assert await cloud_waiter.mute_before_play(hass, ctx_cloud) is True
+        await cloud_waiter.unmute_after_seek(hass, ctx_cloud)
+        assert recorded[0] == (
+            "media_player",
+            "play_media",
+            {"media_content_id": "Выключи звук", "media_content_type": "command"},
+            {"entity_id": "media_player.irbis"},
+        )
+        assert recorded[1] == (
+            "media_player",
+            "play_media",
+            {"media_content_id": "Включи звук", "media_content_type": "command"},
+            {"entity_id": "media_player.irbis"},
+        )
+
     asyncio.run(run_glagol_test())

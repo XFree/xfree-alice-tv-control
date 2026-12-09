@@ -19,7 +19,6 @@ from .adapters import (
     ServiceCallSpec,
     SpeakerTrackInfo,
     TargetTV,
-    build_mute_call,
     build_radio_followup_call,
     build_return_music_calls,
     build_seek_call,
@@ -83,12 +82,9 @@ from .router import (
     resolve_target_tv,
 )
 from .templates import decline_room_name
-from .waiters import WaitContext, select_playback_waiter
+from .waiters import PlaybackWaiter, WaitContext, select_playback_waiter
 
 _LOGGER = logging.getLogger(__name__)
-
-# MediaPlayerEntityFeature.VOLUME_MUTE bitmask
-_FEATURE_VOLUME_MUTE = 8
 
 
 def _build_adapter_options(entry: ConfigEntry) -> AdapterOptions:
@@ -135,17 +131,6 @@ def _get_handoff_room_specs(
             continue
         result.append((aid, bucket.area_name, bool(bucket.ma_players)))
     return result
-
-
-def _supports_mute(hass: HomeAssistant, entity_id: str) -> bool:
-    st = hass.states.get(entity_id)
-    if not st:
-        return False
-    if st.attributes.get("is_volume_muted") is True:
-        # Don't touch mute if the user explicitly muted the device themselves
-        return False
-    features = int(st.attributes.get("supported_features") or 0)
-    return bool(features & _FEATURE_VOLUME_MUTE)
 
 
 def _is_cloud_speaker(hass: HomeAssistant, entity_id: str) -> bool:
@@ -236,30 +221,14 @@ async def _async_seek_with_optional_mute(
     target_entity: str,
     seek_position: float,
     *,
+    waiter: PlaybackWaiter,
+    ctx: WaitContext,
     is_cloud_speaker: bool = False,
-    cloud_seek_delay: float = DEFAULT_CLOUD_SEEK_DELAY,
-    expected_title: str = "",
-    expected_artist: str = "",
-    prev_updated: Any = None,
     was_muted_by_us: bool = False,
-    timeout_secs: float = 6.0,
 ) -> None:
     """Wait until playback starts via device-specific `wait_for`, seek, and restore mute."""
     try:
-        waiter = select_playback_waiter(
-            hass, target_entity, is_cloud_speaker=is_cloud_speaker
-        )
-        wait_res = await waiter.wait_for(
-            hass,
-            WaitContext(
-                entity_id=target_entity,
-                expected_title=expected_title,
-                expected_artist=expected_artist,
-                prev_updated=prev_updated,
-                timeout_secs=timeout_secs,
-                cloud_seek_delay=cloud_seek_delay,
-            ),
-        )
+        wait_res = await waiter.wait_for(hass, ctx)
 
         seek_spec = (
             build_speaker_seek_call(
@@ -284,21 +253,12 @@ async def _async_seek_with_optional_mute(
             wait_res.reason,
             was_muted_by_us,
         )
-        if was_muted_by_us:
-            await asyncio.sleep(0.3)
     except Exception as err:  # noqa: BLE001
         _LOGGER.warning("alice_tv_control: seek on %s failed: %s", target_entity, err)
     finally:
         if was_muted_by_us:
-            unmute_spec = build_mute_call(target_entity, False)
             try:
-                await hass.services.async_call(
-                    unmute_spec.domain,
-                    unmute_spec.service,
-                    service_data=unmute_spec.data,
-                    target=unmute_spec.target,
-                    blocking=False,
-                )
+                await waiter.unmute_after_seek(hass, ctx)
             except Exception as err:  # noqa: BLE001
                 _LOGGER.warning(
                     "alice_tv_control: failed to unmute %s after seek: %s",
@@ -469,25 +429,26 @@ async def _async_handoff_to_ma_player(
     prev_st = hass.states.get(dest_ma_player)
     prev_updated = prev_st.last_updated if prev_st else None
 
+    waiter = select_playback_waiter(hass, dest_ma_player, is_cloud_speaker=False)
+    wait_ctx = WaitContext(
+        entity_id=dest_ma_player,
+        expected_title=source_track.title,
+        expected_artist=source_track.artist or "",
+        prev_updated=prev_updated,
+    )
+
     muted_by_us = False
-    if source_track.position is not None and mute_on_seek and _supports_mute(hass, dest_ma_player):
-        mute_spec = build_mute_call(dest_ma_player, True)
-        await hass.services.async_call(
-            mute_spec.domain,
-            mute_spec.service,
-            service_data=mute_spec.data,
-            target=mute_spec.target,
-            blocking=True,
-        )
-        muted_by_us = True
+    if source_track.position is not None and mute_on_seek:
+        muted_by_us = await waiter.mute_before_play(hass, wait_ctx)
 
     _LOGGER.info(
-        "alice_tv_control: handoff -> MA %s ('%s' - '%s', uri=%s, pos=%ss, mute=%s)",
+        "alice_tv_control: handoff -> MA %s ('%s' - '%s', uri=%s, pos=%ss, waiter=%s, mute=%s)",
         dest_ma_player,
         source_track.artist or "",
         source_track.title,
         resolved_uri or "name-lookup",
         source_track.position if source_track.position is not None else 0,
+        waiter.name,
         muted_by_us,
     )
     try:
@@ -501,14 +462,7 @@ async def _async_handoff_to_ma_player(
             )
     except Exception:
         if muted_by_us:
-            unmute_spec = build_mute_call(dest_ma_player, False)
-            await hass.services.async_call(
-                unmute_spec.domain,
-                unmute_spec.service,
-                service_data=unmute_spec.data,
-                target=unmute_spec.target,
-                blocking=False,
-            )
+            await waiter.unmute_after_seek(hass, wait_ctx)
         raise
 
     async def _post_start_tasks() -> None:
@@ -517,10 +471,9 @@ async def _async_handoff_to_ma_player(
                 hass,
                 dest_ma_player,
                 source_track.position,
+                waiter=waiter,
+                ctx=wait_ctx,
                 is_cloud_speaker=False,
-                expected_title=source_track.title,
-                expected_artist=source_track.artist or "",
-                prev_updated=prev_updated,
                 was_muted_by_us=muted_by_us,
             )
         if radio_mode:
@@ -569,22 +522,18 @@ async def _async_handoff_to_speaker(
     prev_st = hass.states.get(dest_speaker)
     prev_updated = prev_st.last_updated if prev_st else None
 
+    waiter = select_playback_waiter(hass, dest_speaker, is_cloud_speaker=is_cloud)
+    wait_ctx = WaitContext(
+        entity_id=dest_speaker,
+        expected_title=source_track.title,
+        expected_artist=source_track.artist or "",
+        prev_updated=prev_updated,
+        cloud_seek_delay=cloud_seek_delay,
+    )
+
     muted_by_us = False
-    if (
-        source_track.position is not None
-        and mute_on_seek
-        and not is_cloud
-        and _supports_mute(hass, dest_speaker)
-    ):
-        mute_spec = build_mute_call(dest_speaker, True)
-        await hass.services.async_call(
-            mute_spec.domain,
-            mute_spec.service,
-            service_data=mute_spec.data,
-            target=mute_spec.target,
-            blocking=True,
-        )
-        muted_by_us = True
+    if source_track.position is not None and mute_on_seek:
+        muted_by_us = await waiter.mute_before_play(hass, wait_ctx)
 
     specs = build_return_music_calls(
         source_track.speaker_entity_id,
@@ -594,13 +543,13 @@ async def _async_handoff_to_speaker(
         is_cloud_speaker=is_cloud,
     )
     _LOGGER.info(
-        "alice_tv_control: handoff -> speaker %s ('%s' - '%s', yandex_id=%s, pos=%ss, cloud=%s, mute=%s)",
+        "alice_tv_control: handoff -> speaker %s ('%s' - '%s', yandex_id=%s, pos=%ss, waiter=%s, mute=%s)",
         dest_speaker,
         source_track.artist or "",
         source_track.title,
         yandex_track_id or "command",
         source_track.position if source_track.position is not None else 0,
-        is_cloud,
+        waiter.name,
         muted_by_us,
     )
     try:
@@ -617,14 +566,7 @@ async def _async_handoff_to_speaker(
             )
     except Exception:
         if muted_by_us:
-            unmute_spec = build_mute_call(dest_speaker, False)
-            await hass.services.async_call(
-                unmute_spec.domain,
-                unmute_spec.service,
-                service_data=unmute_spec.data,
-                target=unmute_spec.target,
-                blocking=False,
-            )
+            await waiter.unmute_after_seek(hass, wait_ctx)
         raise
 
     if source_track.position is not None:
@@ -633,11 +575,9 @@ async def _async_handoff_to_speaker(
                 hass,
                 dest_speaker,
                 source_track.position,
+                waiter=waiter,
+                ctx=wait_ctx,
                 is_cloud_speaker=is_cloud,
-                cloud_seek_delay=cloud_seek_delay,
-                expected_title=source_track.title,
-                expected_artist=source_track.artist or "",
-                prev_updated=prev_updated,
                 was_muted_by_us=muted_by_us,
             )
         )

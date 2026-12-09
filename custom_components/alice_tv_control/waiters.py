@@ -1,14 +1,15 @@
-"""Polymorphic `wait_for` playback readiness strategies for different player types.
+"""Polymorphic `PlaybackWaiter` strategies for mute, wait_for, and unmute on handoff.
 
-Different targets expose very different telemetry in Home Assistant:
-- Local Glagol Yandex Stations expose real `state`, `media_title`, AND `alice_state`
-  (`IDLE`, `SPEAKING`, `THINKING`, `LISTENING`, `BUSY`), so we can wait until both
-  Alice finishes talking and the track starts playing.
-- Music Assistant (AirPlay / DLNA / Cast) and smart TVs expose `state` and `media_title`
-  without `alice_state`, requiring a short buffer settle before seeking.
+Different targets expose very different telemetry and mute mechanisms in Home Assistant:
+- Local Glagol Yandex Stations expose real `state`, `media_title`, `alice_state`
+  (`IDLE`, `SPEAKING`, `THINKING`, `LISTENING`, `BUSY`), and exact local `volume_mute`.
+- Music Assistant (AirPlay / DLNA / Cast) and smart TVs expose `state`, `media_title`,
+  and `volume_mute`, requiring a short buffer settle before seeking.
 - Cloud-only Yandex speakers (`assumed_state: true`, e.g. IRBIS A) do not report
-  playback state or `alice_state` over Yandex Cloud IoT; for them we estimate
-  delivery + Alice TTS announcement ("Включаю ...") + buffer time.
+  playback state, `alice_state`, or real hardware volume over Yandex Cloud IoT;
+  they use native Alice voice mute (`Выключи звук` / `Включи звук`, which preserves
+  the speaker's actual hardware volume unlike `volume_mute` -> guessed `0.5`) and
+  adaptive TTS+buffer timing.
 """
 
 from __future__ import annotations
@@ -17,7 +18,11 @@ import asyncio
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from .adapters import build_mute_call
 from .const import DEFAULT_CLOUD_SEEK_DELAY
+
+# MediaPlayerEntityFeature.VOLUME_MUTE bitmask
+_FEATURE_VOLUME_MUTE = 8
 
 # Alice states during which a local Glagol speaker is still talking / processing.
 _ALICE_BUSY_STATES: frozenset[str] = frozenset(
@@ -27,7 +32,7 @@ _ALICE_BUSY_STATES: frozenset[str] = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class WaitContext:
-    """Parameters passed to a PlaybackWaiter."""
+    """Parameters passed to a PlaybackWaiter lifecycle."""
 
     entity_id: str
     expected_title: str = ""
@@ -36,6 +41,7 @@ class WaitContext:
     timeout_secs: float = 6.0
     cloud_seek_delay: float = DEFAULT_CLOUD_SEEK_DELAY
     settle_secs: float = 0.55
+    post_seek_unmute_delay: float = 0.3
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,12 +55,29 @@ class WaitResult:
 
 
 class PlaybackWaiter(Protocol):
-    """Strategy interface: wait until a target player is ready to accept seek."""
+    """Unified strategy interface for seamless handoff on any player type."""
 
     name: str
 
+    async def mute_before_play(self, hass: Any, ctx: WaitContext) -> bool:
+        """Silence target before starting track #0; returns True if we muted it."""
+
     async def wait_for(self, hass: Any, ctx: WaitContext) -> WaitResult:
         """Wait until playback on `ctx.entity_id` is ready for seeking."""
+
+    async def unmute_after_seek(self, hass: Any, ctx: WaitContext) -> None:
+        """Restore audio after seek has taken effect (always called in `finally`)."""
+
+
+def _supports_local_mute(hass: Any, entity_id: str) -> bool:
+    st = hass.states.get(entity_id)
+    if not st:
+        return False
+    if st.attributes.get("is_volume_muted") is True:
+        # Respect an explicit user mute and don't touch it
+        return False
+    features = int(st.attributes.get("supported_features") or 0)
+    return bool(features & _FEATURE_VOLUME_MUTE)
 
 
 def _title_matches(expected_title: str, current_title: str) -> bool:
@@ -87,7 +110,36 @@ def estimate_cloud_ready_delay(
     return round(total, 2)
 
 
-class GlagolSpeakerWaiter:
+class _LocalVolumeMuteMixin:
+    """Shared local `media_player.volume_mute` helper for telemetry-backed players."""
+
+    async def mute_before_play(self, hass: Any, ctx: WaitContext) -> bool:
+        if not _supports_local_mute(hass, ctx.entity_id):
+            return False
+        spec = build_mute_call(ctx.entity_id, True)
+        await hass.services.async_call(
+            spec.domain,
+            spec.service,
+            service_data=spec.data,
+            target=spec.target,
+            blocking=True,
+        )
+        return True
+
+    async def unmute_after_seek(self, hass: Any, ctx: WaitContext) -> None:
+        if ctx.post_seek_unmute_delay > 0:
+            await asyncio.sleep(ctx.post_seek_unmute_delay)
+        spec = build_mute_call(ctx.entity_id, False)
+        await hass.services.async_call(
+            spec.domain,
+            spec.service,
+            service_data=spec.data,
+            target=spec.target,
+            blocking=False,
+        )
+
+
+class GlagolSpeakerWaiter(_LocalVolumeMuteMixin):
     """Waiter for local Glagol Yandex Stations with live `alice_state` telemetry."""
 
     name: str = "glagol_speaker"
@@ -132,7 +184,7 @@ class GlagolSpeakerWaiter:
         )
 
 
-class MediaPlayerStateWaiter:
+class MediaPlayerStateWaiter(_LocalVolumeMuteMixin):
     """Waiter for Music Assistant (AirPlay/DLNA) and smart TVs exposing `state`."""
 
     name: str = "media_player_state"
@@ -176,11 +228,40 @@ class MediaPlayerStateWaiter:
 class CloudYandexSpeakerWaiter:
     """Waiter for cloud-only Yandex speakers (`assumed_state: true`, e.g. IRBIS A).
 
-    Yandex Cloud IoT does not expose playback state or `alice_state` for cloud-only
-    speakers, so this strategy estimates push + 'Включаю ...' TTS + buffer duration.
+    Uses native Alice voice mute (`Выключи звук` -> `Включи звук`) so the speaker's
+    real hardware volume is preserved (unlike HA's `volume_mute(False)` which resets
+    cloud speakers to a guessed `0.5`). Waits briefly between Quasar scenario pushes
+    because cloud speakers reuse a single Quasar scenario_id.
     """
 
     name: str = "cloud_yandex_tts_estimate"
+
+    def __init__(
+        self,
+        *,
+        post_mute_gap: float = 0.8,
+        post_seek_unmute_delay: float = 2.0,
+    ) -> None:
+        self._post_mute_gap = post_mute_gap
+        self._post_seek_unmute_delay = post_seek_unmute_delay
+
+    async def mute_before_play(self, hass: Any, ctx: WaitContext) -> bool:
+        st = hass.states.get(ctx.entity_id)
+        if st and st.attributes.get("is_volume_muted") is True:
+            return False
+        await hass.services.async_call(
+            "media_player",
+            "play_media",
+            target={"entity_id": ctx.entity_id},
+            service_data={
+                "media_content_id": "Выключи звук",
+                "media_content_type": "command",
+            },
+            blocking=True,
+        )
+        if self._post_mute_gap > 0:
+            await asyncio.sleep(self._post_mute_gap)
+        return True
 
     async def wait_for(self, hass: Any, ctx: WaitContext) -> WaitResult:  # noqa: ARG002
         delay = estimate_cloud_ready_delay(
@@ -194,6 +275,20 @@ class CloudYandexSpeakerWaiter:
             waited_secs=delay,
             strategy=self.name,
             reason="estimated_tts_and_buffer",
+        )
+
+    async def unmute_after_seek(self, hass: Any, ctx: WaitContext) -> None:
+        if self._post_seek_unmute_delay > 0:
+            await asyncio.sleep(self._post_seek_unmute_delay)
+        await hass.services.async_call(
+            "media_player",
+            "play_media",
+            target={"entity_id": ctx.entity_id},
+            service_data={
+                "media_content_id": "Включи звук",
+                "media_content_type": "command",
+            },
+            blocking=True,
         )
 
 
