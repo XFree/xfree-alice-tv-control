@@ -714,3 +714,63 @@ def test_cloud_shadow_track_state_elapsed_and_expiry() -> None:
 
     # Past track duration (+10s grace): automatically expires
     assert shadow.to_speaker_track_info(now=t0 + timedelta(seconds=175)) is None
+
+
+def test_wol_mac_collection_and_bare_power_intents() -> None:
+    tv = adapters.TargetTV(
+        entity_id="media_player.televizor_2",
+        remote_entity_id="remote.televizor_2",
+        platform=const.PLATFORM_ANDROID_TV,
+        area_id="nasha_komnata",
+        wol_macs=("3C:3B:AD:C5:AB:E5",),
+    )
+    macs = adapters.collect_target_wol_macs(
+        tv,
+        {"nasha_komnata": ["1A:21:A8:BD:02:67", "3c:3b:ad:c5:ab:e5"]},
+    )
+    assert macs == ("1a:21:a8:bd:02:67", "3c:3b:ad:c5:ab:e5")
+
+    assert const.CMD_POWER_ON in adapters.WAKE_CAPABLE_COMMANDS
+    assert const.CMD_MY_WAVE in adapters.WAKE_CAPABLE_COMMANDS
+    assert const.CMD_PAUSE not in adapters.WAKE_CAPABLE_COMMANDS
+
+    # Bare power phrases remain opt-in for Yandex Smart Home coexistence
+    assert (
+        router.match_command(
+            "Включи телевизор",
+            enabled_commands=[const.CMD_POWER_ON, const.CMD_POWER_OFF],
+        )
+        is None
+    )
+    assert (
+        router.match_command(
+            "Включи телевизор",
+            enabled_commands=[const.CMD_POWER_ON, const.CMD_POWER_OFF],
+            allow_bare_power_intents=True,
+        )
+        == const.CMD_POWER_ON
+    )
+    assert (
+        router.match_command(
+            "Выключи телевизор",
+            enabled_commands=[const.CMD_POWER_ON, const.CMD_POWER_OFF],
+            allow_bare_power_intents=True,
+        )
+        == const.CMD_POWER_OFF
+    )
+
+    rendered = router.render_yandex_intents_block(
+        [const.CMD_POWER_ON, const.CMD_POWER_OFF],
+        allow_bare_power_intents=True,
+    )
+    parsed = yaml.safe_load("yandex_station_intents:\n  intents:\n" + rendered)
+    intents = parsed["yandex_station_intents"]["intents"]
+    all_power_phrases: set[str] = set()
+    for name, body in intents.items():
+        all_power_phrases.add(name)
+        all_power_phrases.update((body or {}).get("extra_phrases") or [])
+    assert "Включи телевизор" in all_power_phrases
+    assert "Выключи телевизор" in all_power_phrases
+    assert "Включи телевизор в комнате" in all_power_phrases
+    assert "Выключи телевизор в комнате" in all_power_phrases
+

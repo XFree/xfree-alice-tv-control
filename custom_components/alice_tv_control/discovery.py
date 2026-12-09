@@ -67,6 +67,23 @@ def _normalize_tv_platform(platform: str | None, device_class: str | None) -> st
     return None
 
 
+def _device_wol_macs(device_id: str | None, device_reg) -> tuple[str, ...]:
+    if not device_id:
+        return ()
+    dev = device_reg.async_get(device_id)
+    if not dev or not getattr(dev, "connections", None):
+        return ()
+    seen: set[str] = set()
+    macs: list[str] = []
+    for conn_type, conn_val in dev.connections:
+        if conn_type == "mac" and conn_val:
+            norm = str(conn_val).strip().lower()
+            if norm and norm not in seen:
+                seen.add(norm)
+                macs.append(norm)
+    return tuple(macs)
+
+
 def discover_room_media(hass: HomeAssistant) -> dict[str, AreaMediaDiscovery]:
     """Scan HA registries and group Yandex speakers + TVs by area_id."""
     from homeassistant.helpers import area_registry as ar
@@ -137,6 +154,7 @@ def discover_room_media(hass: HomeAssistant) -> dict[str, AreaMediaDiscovery]:
             area_id=area_id,
             remote_entity_id=remote_id,
             friendly_name=friendly,
+            wol_macs=_device_wol_macs(entry.device_id, device_reg),
         )
         raw_candidates.setdefault(area_id, []).append((prio, candidate))
 
@@ -166,6 +184,7 @@ def discover_room_media(hass: HomeAssistant) -> dict[str, AreaMediaDiscovery]:
                 remote_entity_id=tv.remote_entity_id,
                 ma_player_entity_id=default_ma,
                 friendly_name=tv.friendly_name,
+                wol_macs=tv.wol_macs,
             )
             for _, tv in items
         ]
@@ -212,6 +231,7 @@ def build_target_tv_from_entity(hass: HomeAssistant, entity_id: str) -> TargetTV
         area_id=area_id,
         remote_entity_id=remote_id,
         friendly_name=entry.name or entry.original_name or entity_id,
+        wol_macs=_device_wol_macs(entry.device_id, device_reg),
     )
 
 

@@ -16,6 +16,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .adapters import (
     TRANSPORT_COMMANDS,
+    WAKE_CAPABLE_COMMANDS,
     AdapterOptions,
     ServiceCallSpec,
     ShadowTrackState,
@@ -28,6 +29,7 @@ from .adapters import (
     build_shuffle_off_call,
     build_speaker_seek_call,
     build_transfer_music_calls,
+    collect_target_wol_macs,
     compute_transfer_seek_position,
     extract_yandex_track_id,
     format_disambiguation_announcement,
@@ -39,6 +41,7 @@ from .const import (
     CMD_PULL_MUSIC_HERE,
     CMD_RETURN_MUSIC,
     CMD_TRANSFER_MUSIC,
+    CONF_ALLOW_BARE_POWER_INTENTS,
     CONF_AUTO_BIND_BY_AREA,
     CONF_CLOUD_SEEK_DELAY,
     CONF_DEVICE_ALIASES,
@@ -55,6 +58,7 @@ from .const import (
     CONF_PULL_SOURCE_ROOMS,
     CONF_TRANSFER_RADIO_MODE,
     CONF_VOLUME_STEPS,
+    CONF_WOL_MACS,
     CONF_YOUTUBE_ACTIVITY,
     DEFAULT_CLOUD_SEEK_DELAY,
     DEFAULT_DEVICE_ALIASES,
@@ -66,6 +70,7 @@ from .const import (
     DEFAULT_MY_WAVE_URI,
     DEFAULT_TRANSFER_RADIO_MODE,
     DEFAULT_VOLUME_STEPS,
+    DEFAULT_WOL_WAIT_SECONDS,
     DEFAULT_YOUTUBE_ACTIVITY,
     DOMAIN,
     EVENT_YANDEX_INTENT,
@@ -156,6 +161,51 @@ def _pick_best_room_speaker(
         if st and st.state != "unavailable":
             return sid
     return bucket.speakers[0]
+
+
+async def _async_wake_tv_if_needed(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    target: TargetTV,
+    command: str,
+) -> None:
+    """Send Wake-on-LAN magic packets when waking or launching apps on a sleeping TV."""
+    if command not in WAKE_CAPABLE_COMMANDS:
+        return
+    if not hass.services.has_service("wake_on_lan", "send_magic_packet"):
+        return
+    macs = collect_target_wol_macs(target, entry.options.get(CONF_WOL_MACS))
+    if not macs:
+        return
+
+    probe_entity = target.remote_entity_id or target.entity_id
+    st = hass.states.get(probe_entity)
+    if st is not None and st.state not in ("unavailable", "off", "unknown"):
+        return
+
+    was_unavailable = st is None or st.state in ("unavailable", "unknown")
+    _LOGGER.info(
+        "alice_tv_control: waking %s (%s) via WoL MACs=%s before %s",
+        probe_entity,
+        st.state if st else "missing",
+        ",".join(macs),
+        command,
+    )
+    for mac in macs:
+        await hass.services.async_call(
+            "wake_on_lan",
+            "send_magic_packet",
+            service_data={"mac": mac},
+            blocking=False,
+        )
+
+    if was_unavailable:
+        deadline = hass.loop.time() + DEFAULT_WOL_WAIT_SECONDS
+        while hass.loop.time() < deadline:
+            await asyncio.sleep(0.4)
+            cur = hass.states.get(probe_entity)
+            if cur is not None and cur.state not in ("unavailable", "unknown"):
+                break
 
 
 async def _execute_specs(hass: HomeAssistant, specs: list[ServiceCallSpec]) -> None:
@@ -789,6 +839,8 @@ async def _async_handle_room_handoff(
         return
 
     if match.target_kind == "tv":
+        if dest_bucket.primary_tv:
+            await _async_wake_tv_if_needed(hass, entry, dest_bucket.primary_tv, CMD_TRANSFER_MUSIC)
         await _async_handoff_to_ma_player(hass, entry, source_track, dest_entity)
     else:
         await _async_handoff_to_speaker(hass, entry, source_track, dest_entity)
@@ -883,6 +935,7 @@ async def _async_dispatch_command(
                 eff_area or target.area_id,
             )
             return
+        await _async_wake_tv_if_needed(hass, entry, target, command)
         await _async_handoff_to_ma_player(hass, entry, track, ma_player)
         return
 
@@ -912,6 +965,8 @@ async def _async_dispatch_command(
             return
         await _async_handoff_to_speaker(hass, entry, ma_track, target_speaker)
         return
+
+    await _async_wake_tv_if_needed(hass, entry, target, command)
 
     prefer_ma = _should_prefer_ma_transport(hass, target, command)
     specs = build_service_calls(
@@ -950,8 +1005,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         speaker_id = event.data.get("entity_id")
         enabled = entry.options.get(CONF_ENABLED_COMMANDS, DEFAULT_ENABLED_COMMANDS)
         aliases = entry.options.get(CONF_DEVICE_ALIASES, DEFAULT_DEVICE_ALIASES)
+        bare_power = bool(entry.options.get(CONF_ALLOW_BARE_POWER_INTENTS, False))
 
-        target_cmd = match_command(text, enabled_commands=enabled, device_aliases=aliases)
+        target_cmd = match_command(
+            text,
+            enabled_commands=enabled,
+            device_aliases=aliases,
+            allow_bare_power_intents=bare_power,
+        )
         if target_cmd:
             await _async_dispatch_command(
                 hass,
@@ -1031,12 +1092,16 @@ def _register_services(hass: HomeAssistant) -> None:
             if entry
             else DEFAULT_DEVICE_ALIASES
         )
+        bare_power = bool(
+            entry.options.get(CONF_ALLOW_BARE_POWER_INTENTS, False) if entry else False
+        )
         areas = discover_room_media(hass)
         handoff_specs = _get_handoff_room_specs(areas, entry)
         block = render_yandex_intents_block(
             enabled_commands=enabled,
             device_aliases=aliases,
             handoff_rooms=handoff_specs,
+            allow_bare_power_intents=bare_power,
         )
         return {
             "yaml_block": block,
@@ -1061,6 +1126,9 @@ def _register_services(hass: HomeAssistant) -> None:
             if entry
             else DEFAULT_DEVICE_ALIASES
         )
+        bare_power = bool(
+            entry.options.get(CONF_ALLOW_BARE_POWER_INTENTS, False) if entry else False
+        )
         areas = discover_room_media(hass)
         handoff_specs = _get_handoff_room_specs(areas, entry)
         full_path = Path(hass.config.path(rel_path))
@@ -1068,6 +1136,7 @@ def _register_services(hass: HomeAssistant) -> None:
             enabled_commands=enabled,
             device_aliases=aliases,
             handoff_rooms=handoff_specs,
+            allow_bare_power_intents=bare_power,
         )
         await hass.async_add_executor_job(_write_merged_intents, full_path, block)
 

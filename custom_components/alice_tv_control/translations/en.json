@@ -37,6 +37,7 @@
         "title": "General Settings",
         "data": {
           "auto_bind_by_area": "Auto-bind by area",
+          "allow_bare_power_intents": "Intercept bare 'Turn on/off TV' per room (with Wake-on-LAN)",
           "enabled_commands": "Enabled voice commands",
           "device_aliases": "Device aliases in voice templates (custom values allowed)",
           "my_wave_mode": "My Wave playback mode",

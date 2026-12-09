@@ -263,6 +263,8 @@ def build_intent_templates(
     device_aliases: Sequence[str] | None = None,
     custom_phrases: Mapping[str, Sequence[str]] | None = None,
     max_per_intent: int | None = None,
+    *,
+    allow_bare_power_intents: bool = False,
 ) -> dict[str, dict[str, object]]:
     """Expand all command templates into {cmd_id: {'primary': ..., 'extra': [...]}}."""
     pairs = resolve_device_pairs(device_aliases)
@@ -291,9 +293,14 @@ def build_intent_templates(
             extras.append(clean)
 
         # Avoid bare "Включи телевизор" / "Выключи телевизор" colliding with built-in Alice
+        # unless explicitly opted into per-room voice power takeover (`allow_bare_power_intents`).
         for loc, acc in pairs:
             for pattern in tpl.patterns:
-                if cmd_id in (CMD_POWER_ON, CMD_POWER_OFF) and acc == "телевизор":
+                if (
+                    not allow_bare_power_intents
+                    and cmd_id in (CMD_POWER_ON, CMD_POWER_OFF)
+                    and acc == "телевизор"
+                ):
                     continue
                 for phrase in _expand_pattern(pattern, tpl.slots, loc, acc):
                     _add(phrase)

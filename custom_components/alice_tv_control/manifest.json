@@ -17,5 +17,5 @@
   "iot_class": "local_push",
   "issue_tracker": "http://192.168.31.40:3000/blue-home/alice-tv-control/issues",
   "requirements": [],
-  "version": "0.5.3"
+  "version": "0.5.4"
 }

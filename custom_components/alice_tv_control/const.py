@@ -25,11 +25,14 @@ CONF_MUTE_DURING_SEEK: Final = "mute_during_seek"
 CONF_CLOUD_SEEK_DELAY: Final = "cloud_seek_delay"
 CONF_HANDOFF_ROOMS: Final = "handoff_rooms"
 CONF_PULL_SOURCE_ROOMS: Final = "pull_source_rooms"
+CONF_WOL_MACS: Final = "wol_macs"
+CONF_ALLOW_BARE_POWER_INTENTS: Final = "allow_bare_power_intents"
 
 DEFAULT_DEVICE_ALIASES: Final[list[str]] = ["телевизор", "приставка"]
 DEFAULT_TRANSFER_RADIO_MODE: Final = True
 DEFAULT_MUTE_DURING_SEEK: Final = True
 DEFAULT_CLOUD_SEEK_DELAY: Final = 7.5
+DEFAULT_WOL_WAIT_SECONDS: Final = 10.0
 
 # Platforms
 PLATFORM_ANDROID_TV: Final = "androidtv_remote"
@@ -42,8 +45,8 @@ WAVE_MODE_TV_APP: Final = "tv_app"
 WAVE_MODE_MUSIC_ASSISTANT: Final = "music_assistant"
 
 # Defaults
-DEFAULT_YOUTUBE_ACTIVITY: Final = "org.smarttube.stable"
-DEFAULT_KINOPOISK_ACTIVITY: Final = "ru.kinopoisk.tv"
+DEFAULT_YOUTUBE_ACTIVITY: Final = "vnd.youtube://"
+DEFAULT_KINOPOISK_ACTIVITY: Final = "kpatv://home"
 DEFAULT_MY_WAVE_URI: Final = "kpatv://music"
 DEFAULT_MA_WAVE_URI: Final = "My Wave"
 DEFAULT_WEBOSTV_KINOPOISK_SOURCE: Final = "Кинопоиск"

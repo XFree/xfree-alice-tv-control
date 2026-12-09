@@ -33,6 +33,8 @@ def match_command(
     enabled_commands: Sequence[str] | None = None,
     templates: Mapping[str, Mapping[str, object]] | None = None,
     device_aliases: Sequence[str] | None = None,
+    *,
+    allow_bare_power_intents: bool = False,
 ) -> str | None:
     """Resolve an incoming yandex_intent text to a command ID."""
     needle = normalize_phrase(text)
@@ -43,7 +45,10 @@ def match_command(
     source = (
         templates
         if templates is not None
-        else build_intent_templates(device_aliases or DEFAULT_DEVICE_ALIASES)
+        else build_intent_templates(
+            device_aliases or DEFAULT_DEVICE_ALIASES,
+            allow_bare_power_intents=allow_bare_power_intents,
+        )
     )
 
     for cmd_id, spec in source.items():
@@ -129,6 +134,8 @@ def render_yandex_intents_block(
     device_aliases: Sequence[str] | None = None,
     max_phrases_per_scenario: int = MAX_YANDEX_PHRASES_PER_SCENARIO,
     handoff_rooms: Sequence[tuple[str, str, bool]] | None = None,
+    *,
+    allow_bare_power_intents: bool = False,
 ) -> str:
     """Render an indented YAML fragment for yandex_station_intents.intents.
 
@@ -140,7 +147,10 @@ def render_yandex_intents_block(
     source = (
         templates
         if templates is not None
-        else build_intent_templates(device_aliases or DEFAULT_DEVICE_ALIASES)
+        else build_intent_templates(
+            device_aliases or DEFAULT_DEVICE_ALIASES,
+            allow_bare_power_intents=allow_bare_power_intents,
+        )
     )
     chunk_size = max(1, int(max_phrases_per_scenario))
 

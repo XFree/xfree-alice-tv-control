@@ -11,6 +11,7 @@ from homeassistant.helpers import selector
 
 from .const import (
     ALL_COMMANDS,
+    CONF_ALLOW_BARE_POWER_INTENTS,
     CONF_AUTO_BIND_BY_AREA,
     CONF_CLOUD_SEEK_DELAY,
     CONF_DEVICE_ALIASES,
@@ -102,6 +103,7 @@ class AliceTVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 data={},
                 options={
                     CONF_AUTO_BIND_BY_AREA: user_input[CONF_AUTO_BIND_BY_AREA],
+                    CONF_ALLOW_BARE_POWER_INTENTS: user_input[CONF_ALLOW_BARE_POWER_INTENTS],
                     CONF_ENABLED_COMMANDS: user_input[CONF_ENABLED_COMMANDS],
                     CONF_DEVICE_ALIASES: user_input[CONF_DEVICE_ALIASES],
                     CONF_YOUTUBE_ACTIVITY: user_input[CONF_YOUTUBE_ACTIVITY],
@@ -230,6 +232,7 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
             opts.update(
                 {
                     CONF_AUTO_BIND_BY_AREA: user_input[CONF_AUTO_BIND_BY_AREA],
+                    CONF_ALLOW_BARE_POWER_INTENTS: user_input[CONF_ALLOW_BARE_POWER_INTENTS],
                     CONF_ENABLED_COMMANDS: user_input[CONF_ENABLED_COMMANDS],
                     CONF_DEVICE_ALIASES: user_input[CONF_DEVICE_ALIASES],
                     CONF_MY_WAVE_MODE: user_input[CONF_MY_WAVE_MODE],
@@ -251,6 +254,10 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                 vol.Required(
                     CONF_AUTO_BIND_BY_AREA,
                     default=opts.get(CONF_AUTO_BIND_BY_AREA, True),
+                ): bool,
+                vol.Required(
+                    CONF_ALLOW_BARE_POWER_INTENTS,
+                    default=opts.get(CONF_ALLOW_BARE_POWER_INTENTS, False),
                 ): bool,
                 vol.Required(
                     CONF_ENABLED_COMMANDS,

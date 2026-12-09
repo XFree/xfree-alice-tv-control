@@ -49,6 +49,7 @@ class TargetTV:
     remote_entity_id: str | None = None
     ma_player_entity_id: str | None = None
     friendly_name: str = ""
+    wol_macs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -349,6 +350,42 @@ def format_disambiguation_announcement(
 TRANSPORT_COMMANDS: frozenset[str] = frozenset(
     {CMD_PAUSE, CMD_PLAY, CMD_STOP, CMD_NEXT_TRACK, CMD_PREVIOUS_TRACK}
 )
+WAKE_CAPABLE_COMMANDS: frozenset[str] = frozenset(
+    {CMD_POWER_ON, CMD_MY_WAVE, CMD_TRANSFER_MUSIC, CMD_APP_KINOPOISK, CMD_APP_YOUTUBE}
+)
+
+
+def _iter_mac_values(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        return [part.strip() for part in raw.split(",") if part.strip()]
+    if isinstance(raw, (list, tuple, set)):
+        return [str(item).strip() for item in raw if str(item).strip()]
+    return []
+
+
+def collect_target_wol_macs(
+    target: TargetTV,
+    configured_wol_macs: Mapping[str, Any] | None = None,
+) -> tuple[str, ...]:
+    """Collect deduplicated Wake-on-LAN MAC addresses for a target TV."""
+    seen: set[str] = set()
+    ordered: list[str] = []
+
+    def _add_many(values: Any) -> None:
+        for mac in _iter_mac_values(values):
+            norm = mac.lower()
+            if norm not in seen:
+                seen.add(norm)
+                ordered.append(norm)
+
+    if configured_wol_macs:
+        for lookup_key in (target.entity_id, target.remote_entity_id, target.area_id):
+            if lookup_key and lookup_key in configured_wol_macs:
+                _add_many(configured_wol_macs[lookup_key])
+    _add_many(target.wol_macs)
+    return tuple(ordered)
 
 
 def select_best_ma_track_uri(
