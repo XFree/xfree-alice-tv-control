@@ -685,3 +685,30 @@ def test_playback_waiter_strategies_and_selection() -> None:
         )
 
     asyncio.run(run_glagol_test())
+
+
+def test_cloud_shadow_track_state_elapsed_and_expiry() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    t0 = datetime(2026, 12, 9, 11, 30, 0, tzinfo=timezone.utc)
+    shadow = adapters.ShadowTrackState(
+        entity_id="media_player.yandex_station_ff98f010ddbc4aaa17329727",
+        title="Радио Чача",
+        artist="Наив",
+        content_id="123456",
+        base_position=40.0,
+        duration=200.0,
+        started_at=t0,
+    )
+
+    # 35 seconds later: track is still playing at ~75.0s
+    info = shadow.to_speaker_track_info(now=t0 + timedelta(seconds=35))
+    assert info is not None
+    assert info.speaker_entity_id == "media_player.yandex_station_ff98f010ddbc4aaa17329727"
+    assert info.title == "Радио Чача"
+    assert info.artist == "Наив"
+    assert info.content_id == "123456"
+    assert info.position == 75.0
+
+    # Past track duration (+10s grace): automatically expires
+    assert shadow.to_speaker_track_info(now=t0 + timedelta(seconds=175)) is None

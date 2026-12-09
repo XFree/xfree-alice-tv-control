@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import logging
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from .adapters import (
     TRANSPORT_COMMANDS,
     AdapterOptions,
     ServiceCallSpec,
+    ShadowTrackState,
     SpeakerTrackInfo,
     TargetTV,
     build_radio_followup_call,
@@ -267,43 +269,83 @@ async def _async_seek_with_optional_mute(
                 )
 
 
+def _get_shadow_store(hass: HomeAssistant) -> dict[str, ShadowTrackState]:
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    return domain_data.setdefault("shadow_tracks", {})
+
+
+def _record_cloud_shadow_track(
+    hass: HomeAssistant,
+    entity_id: str,
+    track: SpeakerTrackInfo,
+    *,
+    yandex_track_id: str | None = None,
+    base_position: float | None = None,
+) -> None:
+    store = _get_shadow_store(hass)
+    store[entity_id] = ShadowTrackState(
+        entity_id=entity_id,
+        title=track.title,
+        artist=track.artist,
+        content_id=yandex_track_id or track.content_id,
+        album=track.album,
+        base_position=float(base_position if base_position is not None else (track.position or 0.0)),
+        duration=track.duration,
+        started_at=datetime.now(timezone.utc),
+    )
+
+
+def _clear_cloud_shadow_track(hass: HomeAssistant, entity_id: str | None) -> None:
+    if not entity_id:
+        return
+    _get_shadow_store(hass).pop(entity_id, None)
+
+
 def _extract_track_from_entity(
     hass: HomeAssistant, entity_id: str, *, allow_paused: bool = True
 ) -> tuple[SpeakerTrackInfo | None, bool]:
-    """Read track metadata from one media_player; returns `(info, is_playing)`."""
+    """Read track metadata from one media_player (falling back to cloud shadow state)."""
     st = hass.states.get(entity_id)
-    if not st or st.state not in ("playing", "paused"):
-        return None, False
-    if st.state == "paused" and not allow_paused:
-        return None, False
-    attrs = st.attributes
-    title = str(attrs.get("media_title") or "").strip()
-    artist = str(attrs.get("media_artist") or "").strip() or None
-    content_id = str(attrs.get("media_content_id") or "").strip() or None
-    album = str(attrs.get("media_album_name") or "").strip() or None
-    if not title and not content_id:
-        return None, False
-    raw_duration = attrs.get("media_duration")
-    duration = float(raw_duration) if isinstance(raw_duration, (int, float)) else None
-    is_playing = st.state == "playing"
-    seek_pos = compute_transfer_seek_position(
-        attrs.get("media_position"),
-        duration=duration,
-        updated_at=attrs.get("media_position_updated_at"),
-        is_playing=is_playing,
-    )
-    return (
-        SpeakerTrackInfo(
-            speaker_entity_id=entity_id,
-            title=title or (content_id or ""),
-            artist=artist,
-            content_id=content_id,
-            album=album,
-            position=seek_pos,
-            duration=duration,
-        ),
-        is_playing,
-    )
+    if st and st.state in ("playing", "paused"):
+        if not (st.state == "paused" and not allow_paused):
+            attrs = st.attributes
+            title = str(attrs.get("media_title") or "").strip()
+            artist = str(attrs.get("media_artist") or "").strip() or None
+            content_id = str(attrs.get("media_content_id") or "").strip() or None
+            album = str(attrs.get("media_album_name") or "").strip() or None
+            if title or content_id:
+                raw_duration = attrs.get("media_duration")
+                duration = (
+                    float(raw_duration) if isinstance(raw_duration, (int, float)) else None
+                )
+                is_playing = st.state == "playing"
+                seek_pos = compute_transfer_seek_position(
+                    attrs.get("media_position"),
+                    duration=duration,
+                    updated_at=attrs.get("media_position_updated_at"),
+                    is_playing=is_playing,
+                )
+                return (
+                    SpeakerTrackInfo(
+                        speaker_entity_id=entity_id,
+                        title=title or (content_id or ""),
+                        artist=artist,
+                        content_id=content_id,
+                        album=album,
+                        position=seek_pos,
+                        duration=duration,
+                    ),
+                    is_playing,
+                )
+
+    # Fallback for cloud-only speakers (`assumed_state: true`) that stay `idle` in HA
+    shadow = _get_shadow_store(hass).get(entity_id)
+    if shadow is not None:
+        info = shadow.to_speaker_track_info()
+        if info is not None:
+            return info, True
+        _clear_cloud_shadow_track(hass, entity_id)
+    return None, False
 
 
 def _extract_speaker_track(
@@ -415,6 +457,7 @@ async def _async_handoff_to_ma_player(
     dest_ma_player: str,
 ) -> None:
     """Hand off a playing track from any source entity to a Music Assistant player (e.g. AirPlay)."""
+    _clear_cloud_shadow_track(hass, source_track.speaker_entity_id)
     resolved_uri = await _async_resolve_ma_track_uri(hass, source_track)
     opts = entry.options
     radio_mode = bool(opts.get(CONF_TRANSFER_RADIO_MODE, DEFAULT_TRANSFER_RADIO_MODE))
@@ -508,6 +551,7 @@ async def _async_handoff_to_speaker(
     dest_speaker: str,
 ) -> None:
     """Hand off a playing track from any source entity to a Yandex Station speaker."""
+    _clear_cloud_shadow_track(hass, source_track.speaker_entity_id)
     yandex_track_id = extract_yandex_track_id(source_track.content_id)
     if not yandex_track_id:
         resolved_uri = await _async_resolve_ma_track_uri(hass, source_track)
@@ -569,9 +613,18 @@ async def _async_handoff_to_speaker(
             await waiter.unmute_after_seek(hass, wait_ctx)
         raise
 
+    if is_cloud:
+        _record_cloud_shadow_track(
+            hass,
+            dest_speaker,
+            source_track,
+            yandex_track_id=yandex_track_id,
+            base_position=source_track.position or 0.0,
+        )
+
     if source_track.position is not None:
-        hass.async_create_task(
-            _async_seek_with_optional_mute(
+        async def _seek_and_refresh_shadow() -> None:
+            await _async_seek_with_optional_mute(
                 hass,
                 dest_speaker,
                 source_track.position,
@@ -580,7 +633,16 @@ async def _async_handoff_to_speaker(
                 is_cloud_speaker=is_cloud,
                 was_muted_by_us=muted_by_us,
             )
-        )
+            if is_cloud and dest_speaker in _get_shadow_store(hass):
+                _record_cloud_shadow_track(
+                    hass,
+                    dest_speaker,
+                    source_track,
+                    yandex_track_id=yandex_track_id,
+                    base_position=source_track.position,
+                )
+
+        hass.async_create_task(_seek_and_refresh_shadow())
 
 
 def _find_allowed_playing_sources(

@@ -88,6 +88,65 @@ class SpeakerTrackInfo:
     duration: float | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ShadowTrackState:
+    """In-memory playback state tracked for cloud-only speakers (`assumed_state: true`).
+
+    Cloud-only Yandex speakers (e.g. IRBIS A) always report `state: idle` without
+    track metadata in Home Assistant. Recording the track handed off to them allows
+    pulling/pushing music back *from* that room with elapsed time preserved.
+    """
+
+    entity_id: str
+    title: str
+    artist: str | None = None
+    content_id: str | None = None
+    album: str | None = None
+    base_position: float = 0.0
+    duration: float | None = None
+    started_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    def to_speaker_track_info(
+        self,
+        *,
+        now: datetime | None = None,
+        max_stale_seconds: float = 1800.0,
+    ) -> SpeakerTrackInfo | None:
+        """Compute current track & elapsed position, or None once ended/expired."""
+        ref_now = now or datetime.now(timezone.utc)
+        started = (
+            self.started_at
+            if self.started_at.tzinfo is not None
+            else self.started_at.replace(tzinfo=timezone.utc)
+        )
+        if ref_now.tzinfo is None:
+            ref_now = ref_now.replace(tzinfo=timezone.utc)
+
+        elapsed = (ref_now - started).total_seconds()
+        if elapsed < -5.0 or elapsed > max_stale_seconds:
+            return None
+
+        current_pos = max(0.0, float(self.base_position) + max(0.0, elapsed))
+        if self.duration is not None and self.duration > 0:
+            if current_pos > self.duration + 10.0:
+                return None
+            pos_out = compute_transfer_seek_position(
+                current_pos, duration=self.duration, is_playing=False
+            )
+        else:
+            pos_out = compute_transfer_seek_position(current_pos, is_playing=False)
+
+        return SpeakerTrackInfo(
+            speaker_entity_id=self.entity_id,
+            title=self.title,
+            artist=self.artist,
+            content_id=self.content_id,
+            album=self.album,
+            position=pos_out,
+            duration=self.duration,
+        )
+
+
 def compute_transfer_seek_position(
     position: float | None,
     *,
