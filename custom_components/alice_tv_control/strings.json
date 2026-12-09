@@ -1,0 +1,69 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Alice TV Control",
+        "description": "Покомнатное управление телевизорами из Яндекс Станций.\n\nНайденные пары в доме:\n{discovered_rooms}",
+        "data": {
+          "auto_bind_by_area": "Автоматически связывать колонки и ТВ в одной комнате",
+          "enabled_commands": "Включённые голосовые команды",
+          "device_aliases": "Как называть устройство в фразах (можно добавить своё)",
+          "my_wave_mode": "Режим запуска «Моей волны»",
+          "transfer_radio_mode": "Продолжать похожие треки после переноса на ТВ (Radio Mode)",
+          "mute_during_seek": "Приглушать звук при перемотке (без первой секунды с 0:00)",
+          "cloud_seek_delay": "Пауза перед голосовой перемоткой на облачных колонках (IRBIS и др.)",
+          "handoff_rooms": "Комнаты для переноса по названию («на кухню / из гостиной»)",
+          "pull_source_rooms": "Разрешённые комнаты-источники для «Перекинь сюда» (защита детских)",
+          "youtube_activity": "Пакет YouTube / SmartTube для Android TV",
+          "volume_steps": "Шаг изменения громкости (нажатий за команду)"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Интеграция Alice TV Control уже настроена."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Настройки Alice TV Control",
+        "menu_options": {
+          "general": "Общие параметры и список команд",
+          "add_binding": "Добавить ручную привязку (колонка → ТВ)",
+          "clear_bindings": "Сбросить все ручные привязки"
+        }
+      },
+      "general": {
+        "title": "Общие параметры",
+        "data": {
+          "auto_bind_by_area": "Автосвязка по комнатам",
+          "enabled_commands": "Включённые голосовые команды",
+          "device_aliases": "Как называть устройство в фразах (можно добавить своё)",
+          "my_wave_mode": "Режим запуска «Моей волны»",
+          "transfer_radio_mode": "Продолжать похожие треки после переноса на ТВ (Radio Mode)",
+          "mute_during_seek": "Приглушать звук при перемотке (без первой секунды с 0:00)",
+          "cloud_seek_delay": "Пауза перед голосовой перемоткой на облачных колонках (IRBIS и др.)",
+          "handoff_rooms": "Комнаты для переноса по названию («на кухню / из гостиной»)",
+          "pull_source_rooms": "Разрешённые комнаты-источники для «Перекинь сюда» (защита детских)",
+          "youtube_activity": "Пакет YouTube / SmartTube для Android TV",
+          "volume_steps": "Шаг громкости",
+          "intents_file": "Файл интентов (для sync_yandex_intents)"
+        }
+      },
+      "add_binding": {
+        "title": "Ручная привязка колонки к ТВ",
+        "description": "Текущие привязки:\n{existing_bindings}",
+        "data": {
+          "speaker_entity_id": "Яндекс Станция",
+          "tv_entity_id": "Целевой ТВ / пульт"
+        }
+      },
+      "clear_bindings": {
+        "title": "Сброс ручных привязок",
+        "data": {
+          "confirm": "Подтвердить удаление всех ручных привязок"
+        }
+      }
+    }
+  }
+}

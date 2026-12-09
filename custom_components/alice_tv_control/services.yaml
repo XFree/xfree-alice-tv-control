@@ -1,0 +1,52 @@
+execute_command:
+  name: Выполнить команду на ТВ комнаты
+  description: Определяет телевизор по комнате или колонке и отправляет команду через подходящий адаптер (Android TV / LG webOS / Music Assistant / Generic).
+  fields:
+    command:
+      name: Команда
+      required: true
+      selector:
+        select:
+          options:
+            - my_wave
+            - transfer_music
+            - return_music
+            - pull_music_here
+            - pause
+            - play
+            - stop
+            - next_track
+            - previous_track
+            - volume_up
+            - volume_down
+            - mute
+            - app_kinopoisk
+            - app_youtube
+            - power_on
+            - power_off
+    area_id:
+      name: Комната (area_id)
+      required: false
+      selector:
+        area:
+    speaker_entity_id:
+      name: Колонка (media_player)
+      required: false
+      selector:
+        entity:
+          domain: media_player
+
+export_yandex_intents:
+  name: Экспортировать YAML-блок фраз для Алисы
+  description: Возвращает готовый блок фраз для yandex_station_intents на основе включённых в настройках команд.
+
+sync_yandex_intents:
+  name: Синхронизировать фразы в yandex_intents.yaml и УДЯ
+  description: Идемпотентно обновляет блок между маркерами # BEGIN alice_tv_control и # END alice_tv_control и вызывает yandex_station_intents.reload / sync.
+  fields:
+    intents_file:
+      name: Путь к файлу интентов (относительно /config)
+      required: false
+      example: packages/yandex_intents.yaml
+      selector:
+        text:

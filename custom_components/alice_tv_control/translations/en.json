@@ -1,0 +1,69 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Alice TV Control",
+        "description": "Room-aware TV control from Yandex Stations.\n\nDiscovered room pairs:\n{discovered_rooms}",
+        "data": {
+          "auto_bind_by_area": "Automatically bind speakers and TVs in the same area",
+          "enabled_commands": "Enabled voice commands",
+          "device_aliases": "Device aliases in voice templates (custom values allowed)",
+          "my_wave_mode": "My Wave playback mode",
+          "transfer_radio_mode": "Continue similar tracks after transfer to TV (Radio Mode)",
+          "mute_during_seek": "Mute target briefly while seeking (seamless handoff)",
+          "cloud_seek_delay": "Delay before voice rewind on cloud-only speakers (seconds)",
+          "handoff_rooms": "Rooms for named push/pull handoff phrases",
+          "pull_source_rooms": "Allowed source rooms for 'Move music here' (excludes kids rooms)",
+          "youtube_activity": "YouTube / SmartTube package for Android TV",
+          "volume_steps": "Volume step repeats"
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Alice TV Control is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Alice TV Control Options",
+        "menu_options": {
+          "general": "General settings & commands",
+          "add_binding": "Add manual binding (speaker -> TV)",
+          "clear_bindings": "Clear manual bindings"
+        }
+      },
+      "general": {
+        "title": "General Settings",
+        "data": {
+          "auto_bind_by_area": "Auto-bind by area",
+          "enabled_commands": "Enabled voice commands",
+          "device_aliases": "Device aliases in voice templates (custom values allowed)",
+          "my_wave_mode": "My Wave playback mode",
+          "transfer_radio_mode": "Continue similar tracks after transfer to TV (Radio Mode)",
+          "mute_during_seek": "Mute target briefly while seeking (seamless handoff)",
+          "cloud_seek_delay": "Delay before voice rewind on cloud-only speakers (seconds)",
+          "handoff_rooms": "Rooms for named push/pull handoff phrases",
+          "pull_source_rooms": "Allowed source rooms for 'Move music here' (excludes kids rooms)",
+          "youtube_activity": "YouTube / SmartTube package for Android TV",
+          "volume_steps": "Volume steps",
+          "intents_file": "Intents YAML path (for sync_yandex_intents)"
+        }
+      },
+      "add_binding": {
+        "title": "Manual speaker-to-TV binding",
+        "description": "Current bindings:\n{existing_bindings}",
+        "data": {
+          "speaker_entity_id": "Yandex Station",
+          "tv_entity_id": "Target TV / remote"
+        }
+      },
+      "clear_bindings": {
+        "title": "Clear manual bindings",
+        "data": {
+          "confirm": "Confirm removing all manual bindings"
+        }
+      }
+    }
+  }
+}
