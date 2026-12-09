@@ -286,23 +286,25 @@ def test_transfer_music_phrases_and_ma_handoff() -> None:
         resolved_uri="yandex_music--cP54vpzd://track/38633712",
         radio_mode=True,
     )
-    assert len(calls) == 3
+    assert len(calls) == 2
     assert calls[0].domain == "media_player"
     assert calls[0].service == "media_pause"
     assert calls[0].target == {"entity_id": "media_player.yandex_station_r107fx6005vvzg"}
-    assert calls[1].domain == "media_player"
-    assert calls[1].service == "shuffle_set"
+    assert calls[1].domain == "music_assistant"
+    assert calls[1].service == "play_media"
     assert calls[1].target == {"entity_id": "media_player.w2ultra_104_airplay"}
-    assert calls[1].data == {"shuffle": False}
-    assert calls[2].domain == "music_assistant"
-    assert calls[2].service == "play_media"
-    assert calls[2].target == {"entity_id": "media_player.w2ultra_104_airplay"}
-    assert calls[2].data == {
+    assert calls[1].data == {
         "media_id": "yandex_music--cP54vpzd://track/38633712",
         "media_type": "track",
         "enqueue": "replace",
         "radio_mode": False,
     }
+
+    shuffle_off = adapters.build_shuffle_off_call("media_player.w2ultra_104_airplay")
+    assert shuffle_off.domain == "media_player"
+    assert shuffle_off.service == "shuffle_set"
+    assert shuffle_off.target == {"entity_id": "media_player.w2ultra_104_airplay"}
+    assert shuffle_off.data == {"shuffle": False}
 
     # Radio follow-up appends similar tracks behind track #0 without disturbing it
     followup = adapters.build_radio_followup_call(
@@ -326,7 +328,7 @@ def test_transfer_music_phrases_and_ma_handoff() -> None:
         resolved_uri=None,
         radio_mode=False,
     )
-    assert fallback_calls[2].data == {
+    assert fallback_calls[1].data == {
         "media_id": "Группа крови",
         "artist": "КИНО",
         "media_type": "track",

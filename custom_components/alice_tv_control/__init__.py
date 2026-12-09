@@ -25,6 +25,7 @@ from .adapters import (
     build_return_music_calls,
     build_seek_call,
     build_service_calls,
+    build_shuffle_off_call,
     build_speaker_seek_call,
     build_transfer_music_calls,
     compute_transfer_seek_position,
@@ -501,7 +502,7 @@ async def _async_handoff_to_ma_player(
                 spec.service,
                 service_data=spec.data or None,
                 target=spec.target or None,
-                blocking=(spec.domain == "music_assistant" or spec.service == "shuffle_set"),
+                blocking=(spec.domain == "music_assistant"),
             )
     except Exception:
         if muted_by_us:
@@ -522,6 +523,22 @@ async def _async_handoff_to_ma_player(
         if radio_mode:
             if source_track.position is None:
                 await asyncio.sleep(1.5)
+            # Best-effort: turn shuffle off on the now-active queue (idle/radio queues can reject it)
+            shuffle_off = build_shuffle_off_call(dest_ma_player)
+            try:
+                await hass.services.async_call(
+                    shuffle_off.domain,
+                    shuffle_off.service,
+                    service_data=shuffle_off.data or None,
+                    target=shuffle_off.target or None,
+                    blocking=False,
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug(
+                    "alice_tv_control: shuffle_set(False) ignored on %s: %s",
+                    dest_ma_player,
+                    err,
+                )
             followup = build_radio_followup_call(
                 dest_ma_player, source_track, resolved_uri=resolved_uri
             )

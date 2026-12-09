@@ -392,10 +392,10 @@ def build_transfer_music_calls(
 ) -> list[ServiceCallSpec]:
     """Build service calls to hand off the exact playing track to Music Assistant.
 
-    Always disables shuffle on the target queue and starts the exact track with
-    `radio_mode=False` so Music Assistant never replaces/shuffles track #0 with an
-    Endless Mix track. Similar tracks (`radio_mode=True`) are appended afterwards via
-    `build_radio_followup_call`.
+    Starts the exact track with `enqueue="replace", radio_mode=False` (a single-track
+    replacement queue always starts at track #0 regardless of prior shuffle state).
+    Shuffle-off and similar tracks (`radio_mode=True`) are applied best-effort once
+    playback starts so an idle queue cannot reject `shuffle_set` beforehand.
     """
     _ = radio_mode
     calls: list[ServiceCallSpec] = []
@@ -407,15 +407,6 @@ def build_transfer_music_calls(
                 target={"entity_id": track.speaker_entity_id},
             )
         )
-
-    calls.append(
-        ServiceCallSpec(
-            domain="media_player",
-            service="shuffle_set",
-            target={"entity_id": target_ma_player},
-            data={"shuffle": False},
-        )
-    )
 
     play_data: dict[str, Any] = {
         "media_type": "track",
@@ -438,6 +429,16 @@ def build_transfer_music_calls(
         )
     )
     return calls
+
+
+def build_shuffle_off_call(target_ma_player: str) -> ServiceCallSpec:
+    """Build a best-effort `shuffle_set(False)` call for an active Music Assistant queue."""
+    return ServiceCallSpec(
+        domain="media_player",
+        service="shuffle_set",
+        target={"entity_id": target_ma_player},
+        data={"shuffle": False},
+    )
 
 
 def build_radio_followup_call(
