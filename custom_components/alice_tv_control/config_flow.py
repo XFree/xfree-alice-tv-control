@@ -27,6 +27,7 @@ from .const import (
     CONF_PULL_SOURCE_ROOMS,
     CONF_TRANSFER_RADIO_MODE,
     CONF_VOLUME_STEPS,
+    CONF_WAKE_TV_ON_TRANSFER,
     CONF_YOUTUBE_ACTIVITY,
     DEFAULT_CLOUD_SEEK_DELAY,
     DEFAULT_DEVICE_ALIASES,
@@ -39,6 +40,7 @@ from .const import (
     DEFAULT_MY_WAVE_URI,
     DEFAULT_TRANSFER_RADIO_MODE,
     DEFAULT_VOLUME_STEPS,
+    DEFAULT_WAKE_TV_ON_TRANSFER,
     DEFAULT_YOUTUBE_ACTIVITY,
     DOMAIN,
     WAVE_MODE_MUSIC_ASSISTANT,
@@ -103,7 +105,9 @@ class AliceTVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 data={},
                 options={
                     CONF_AUTO_BIND_BY_AREA: user_input[CONF_AUTO_BIND_BY_AREA],
-                    CONF_ALLOW_BARE_POWER_INTENTS: user_input[CONF_ALLOW_BARE_POWER_INTENTS],
+                    CONF_ALLOW_BARE_POWER_INTENTS: user_input.get(
+                        CONF_ALLOW_BARE_POWER_INTENTS, False
+                    ),
                     CONF_ENABLED_COMMANDS: user_input[CONF_ENABLED_COMMANDS],
                     CONF_DEVICE_ALIASES: user_input[CONF_DEVICE_ALIASES],
                     CONF_YOUTUBE_ACTIVITY: user_input[CONF_YOUTUBE_ACTIVITY],
@@ -112,6 +116,7 @@ class AliceTVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_MY_WAVE_MODE: user_input[CONF_MY_WAVE_MODE],
                     CONF_TRANSFER_RADIO_MODE: user_input[CONF_TRANSFER_RADIO_MODE],
                     CONF_MUTE_DURING_SEEK: user_input[CONF_MUTE_DURING_SEEK],
+                    CONF_WAKE_TV_ON_TRANSFER: DEFAULT_WAKE_TV_ON_TRANSFER,
                     CONF_CLOUD_SEEK_DELAY: DEFAULT_CLOUD_SEEK_DELAY,
                     CONF_HANDOFF_ROOMS: user_input.get(CONF_HANDOFF_ROOMS, []),
                     CONF_PULL_SOURCE_ROOMS: user_input.get(CONF_PULL_SOURCE_ROOMS, []),
@@ -124,8 +129,6 @@ class AliceTVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         discovered = discover_room_media(self.hass)
         summary = format_discovery_summary(discovered)
-        room_options = _media_room_selector_options(self.hass)
-
         room_options = _media_room_selector_options(self.hass)
         schema = vol.Schema(
             {
@@ -238,6 +241,7 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                     CONF_MY_WAVE_MODE: user_input[CONF_MY_WAVE_MODE],
                     CONF_TRANSFER_RADIO_MODE: user_input[CONF_TRANSFER_RADIO_MODE],
                     CONF_MUTE_DURING_SEEK: user_input[CONF_MUTE_DURING_SEEK],
+                    CONF_WAKE_TV_ON_TRANSFER: user_input[CONF_WAKE_TV_ON_TRANSFER],
                     CONF_CLOUD_SEEK_DELAY: float(user_input[CONF_CLOUD_SEEK_DELAY]),
                     CONF_HANDOFF_ROOMS: user_input.get(CONF_HANDOFF_ROOMS, []),
                     CONF_PULL_SOURCE_ROOMS: user_input.get(CONF_PULL_SOURCE_ROOMS, []),
@@ -307,6 +311,12 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                 vol.Required(
                     CONF_MUTE_DURING_SEEK,
                     default=opts.get(CONF_MUTE_DURING_SEEK, DEFAULT_MUTE_DURING_SEEK),
+                ): bool,
+                vol.Required(
+                    CONF_WAKE_TV_ON_TRANSFER,
+                    default=opts.get(
+                        CONF_WAKE_TV_ON_TRANSFER, DEFAULT_WAKE_TV_ON_TRANSFER
+                    ),
                 ): bool,
                 vol.Required(
                     CONF_CLOUD_SEEK_DELAY,

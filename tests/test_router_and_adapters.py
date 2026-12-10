@@ -774,3 +774,43 @@ def test_wol_mac_collection_and_bare_power_intents() -> None:
     assert "Включи телевизор в комнате" in all_power_phrases
     assert "Выключи телевизор в комнате" in all_power_phrases
 
+
+def test_transfer_wake_calls_for_android_webos_and_ma() -> None:
+    android_tv = adapters.TargetTV(
+        entity_id="media_player.televizor",
+        remote_entity_id="remote.televizor",
+        platform=const.PLATFORM_ANDROID_TV,
+        ma_player_entity_id="media_player.w2ultra_104_airplay",
+    )
+    off_calls = adapters.build_transfer_wake_calls(android_tv, is_currently_on=False)
+    assert len(off_calls) == 1
+    assert off_calls[0].domain == "remote"
+    assert off_calls[0].service == "turn_on"
+    assert off_calls[0].target == {"entity_id": "remote.televizor"}
+
+    on_calls = adapters.build_transfer_wake_calls(android_tv, is_currently_on=True)
+    assert len(on_calls) == 1
+    assert on_calls[0].domain == "remote"
+    assert on_calls[0].service == "send_command"
+    assert on_calls[0].target == {"entity_id": "remote.televizor"}
+    assert on_calls[0].data == {"command": "WAKEUP"}
+
+    webos_tv = adapters.TargetTV(
+        entity_id="media_player.lg_webos_tv_uj630v_2",
+        platform=const.PLATFORM_WEBOSTV,
+        ma_player_entity_id="media_player.lg_webos_tv_uj630v",
+    )
+    webos_off = adapters.build_transfer_wake_calls(webos_tv, is_currently_on=False)
+    assert len(webos_off) == 1
+    assert webos_off[0].domain == "media_player"
+    assert webos_off[0].service == "turn_on"
+    assert webos_off[0].target == {"entity_id": "media_player.lg_webos_tv_uj630v_2"}
+    assert adapters.build_transfer_wake_calls(webos_tv, is_currently_on=True) == []
+
+    ma_only = adapters.TargetTV(
+        entity_id="media_player.w2ultra_104_airplay",
+        platform=const.PLATFORM_MUSIC_ASSISTANT,
+    )
+    assert adapters.build_transfer_wake_calls(ma_only, is_currently_on=False) == []
+    assert adapters.build_transfer_wake_calls(ma_only, is_currently_on=True) == []
+

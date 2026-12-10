@@ -29,6 +29,7 @@ from .adapters import (
     build_shuffle_off_call,
     build_speaker_seek_call,
     build_transfer_music_calls,
+    build_transfer_wake_calls,
     collect_target_wol_macs,
     compute_transfer_seek_position,
     extract_yandex_track_id,
@@ -58,6 +59,7 @@ from .const import (
     CONF_PULL_SOURCE_ROOMS,
     CONF_TRANSFER_RADIO_MODE,
     CONF_VOLUME_STEPS,
+    CONF_WAKE_TV_ON_TRANSFER,
     CONF_WOL_MACS,
     CONF_YOUTUBE_ACTIVITY,
     DEFAULT_CLOUD_SEEK_DELAY,
@@ -69,7 +71,9 @@ from .const import (
     DEFAULT_MUTE_DURING_SEEK,
     DEFAULT_MY_WAVE_URI,
     DEFAULT_TRANSFER_RADIO_MODE,
+    DEFAULT_TV_WAKE_WAIT_SECONDS,
     DEFAULT_VOLUME_STEPS,
+    DEFAULT_WAKE_TV_ON_TRANSFER,
     DEFAULT_WOL_WAIT_SECONDS,
     DEFAULT_YOUTUBE_ACTIVITY,
     DOMAIN,
@@ -206,6 +210,57 @@ async def _async_wake_tv_if_needed(
             cur = hass.states.get(probe_entity)
             if cur is not None and cur.state not in ("unavailable", "unknown"):
                 break
+
+
+async def _async_power_on_tv_for_transfer(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    target: TargetTV,
+) -> None:
+    """Wake target TV (WoL + power_on/HDMI-CEC) before handing off audio via AirPlay/MA."""
+    await _async_wake_tv_if_needed(hass, entry, target, CMD_TRANSFER_MUSIC)
+    if not bool(entry.options.get(CONF_WAKE_TV_ON_TRANSFER, DEFAULT_WAKE_TV_ON_TRANSFER)):
+        return
+
+    probe_entity = target.remote_entity_id or target.entity_id
+    st = hass.states.get(probe_entity)
+    is_on = bool(st is not None and st.state == "on")
+    specs = build_transfer_wake_calls(target, is_currently_on=is_on)
+    if not specs:
+        return
+
+    _LOGGER.info(
+        "alice_tv_control: waking TV %s [%s, is_on=%s] before music transfer",
+        probe_entity,
+        target.platform,
+        is_on,
+    )
+    for spec in specs:
+        try:
+            await hass.services.async_call(
+                spec.domain,
+                spec.service,
+                service_data=spec.data or None,
+                target=spec.target or None,
+                blocking=True,
+            )
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning(
+                "alice_tv_control: failed to wake TV %s (%s.%s): %s",
+                probe_entity,
+                spec.domain,
+                spec.service,
+                err,
+            )
+
+    if not is_on:
+        deadline = hass.loop.time() + DEFAULT_TV_WAKE_WAIT_SECONDS
+        while hass.loop.time() < deadline:
+            cur = hass.states.get(probe_entity)
+            if cur is not None and cur.state == "on":
+                break
+            await asyncio.sleep(0.25)
+        await asyncio.sleep(0.5)
 
 
 async def _execute_specs(hass: HomeAssistant, specs: list[ServiceCallSpec]) -> None:
@@ -840,7 +895,7 @@ async def _async_handle_room_handoff(
 
     if match.target_kind == "tv":
         if dest_bucket.primary_tv:
-            await _async_wake_tv_if_needed(hass, entry, dest_bucket.primary_tv, CMD_TRANSFER_MUSIC)
+            await _async_power_on_tv_for_transfer(hass, entry, dest_bucket.primary_tv)
         await _async_handoff_to_ma_player(hass, entry, source_track, dest_entity)
     else:
         await _async_handoff_to_speaker(hass, entry, source_track, dest_entity)
@@ -935,7 +990,7 @@ async def _async_dispatch_command(
                 eff_area or target.area_id,
             )
             return
-        await _async_wake_tv_if_needed(hass, entry, target, command)
+        await _async_power_on_tv_for_transfer(hass, entry, target)
         await _async_handoff_to_ma_player(hass, entry, track, ma_player)
         return
 

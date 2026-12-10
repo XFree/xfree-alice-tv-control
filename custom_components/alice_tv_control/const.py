@@ -27,12 +27,15 @@ CONF_HANDOFF_ROOMS: Final = "handoff_rooms"
 CONF_PULL_SOURCE_ROOMS: Final = "pull_source_rooms"
 CONF_WOL_MACS: Final = "wol_macs"
 CONF_ALLOW_BARE_POWER_INTENTS: Final = "allow_bare_power_intents"
+CONF_WAKE_TV_ON_TRANSFER: Final = "wake_tv_on_transfer"
 
 DEFAULT_DEVICE_ALIASES: Final[list[str]] = ["телевизор", "приставка"]
 DEFAULT_TRANSFER_RADIO_MODE: Final = True
 DEFAULT_MUTE_DURING_SEEK: Final = True
+DEFAULT_WAKE_TV_ON_TRANSFER: Final = True
 DEFAULT_CLOUD_SEEK_DELAY: Final = 7.5
 DEFAULT_WOL_WAIT_SECONDS: Final = 10.0
+DEFAULT_TV_WAKE_WAIT_SECONDS: Final = 3.0
 
 # Platforms
 PLATFORM_ANDROID_TV: Final = "androidtv_remote"

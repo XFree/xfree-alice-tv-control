@@ -553,6 +553,29 @@ def build_service_calls(
     return _build_generic_calls(target, command, opts)
 
 
+def build_transfer_wake_calls(
+    target: TargetTV,
+    *,
+    is_currently_on: bool = False,
+) -> list[ServiceCallSpec]:
+    """Build TV wake / HDMI-CEC power-on calls before Music Assistant audio handoff."""
+    if target.platform == PLATFORM_MUSIC_ASSISTANT:
+        return []
+    if not is_currently_on:
+        return build_service_calls(target, CMD_POWER_ON)
+    if target.platform == PLATFORM_ANDROID_TV:
+        remote_id = target.remote_entity_id or target.entity_id
+        return [
+            ServiceCallSpec(
+                domain="remote",
+                service="send_command",
+                target={"entity_id": remote_id},
+                data={"command": "WAKEUP"},
+            )
+        ]
+    return []
+
+
 def _build_android_tv_calls(
     target: TargetTV, command: str, opts: AdapterOptions
 ) -> list[ServiceCallSpec]:
