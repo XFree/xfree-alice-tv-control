@@ -75,6 +75,7 @@ camera_action:
             - ptz_stop
             - ptz_zoom
             - ptz_preset
+            - ptz_list_presets
             - ptz_home
             - ptz_track_on
             - ptz_track_off

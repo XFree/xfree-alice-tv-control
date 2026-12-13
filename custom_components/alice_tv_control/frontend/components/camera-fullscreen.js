@@ -141,6 +141,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._active = true;
     this._cam = camera;
     this._state = roomState || {};
+    if (roomState && roomState.open_presets && camera.ptz && camera.ptz.presets && camera.ptz.presets.length) this._presetBarOpen = true;
     this.classList.remove("hidden");
     this.render();
   }

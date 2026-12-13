@@ -14,6 +14,7 @@ from .const import (
     CAM_ACT_NEXT,
     CAM_ACT_PREV,
     CAM_ACT_PTZ_HOME,
+    CAM_ACT_PTZ_LIST_PRESETS,
     CAM_ACT_PTZ_MOVE,
     CAM_ACT_PTZ_PRESET,
     CAM_ACT_PTZ_TRACK_OFF,
@@ -371,7 +372,7 @@ def _build_cameras_category(
     has_ptz = any(c.enabled and c.ptz.is_ptz for c in cameras)
     if has_ptz:
         ptz_phrases: list[str] = []
-        for act in (CAM_ACT_PTZ_MOVE, CAM_ACT_PTZ_ZOOM, CAM_ACT_PTZ_HOME, CAM_ACT_PTZ_TRACK_ON):
+        for act in (CAM_ACT_PTZ_MOVE, CAM_ACT_PTZ_ZOOM, CAM_ACT_PTZ_HOME, CAM_ACT_PTZ_TRACK_ON, CAM_ACT_PTZ_LIST_PRESETS):
             for sc in by_action.get(act, [])[:2]:
                 ptz_phrases.append(sc.primary)
         preset_sc = by_action.get(CAM_ACT_PTZ_PRESET, [])

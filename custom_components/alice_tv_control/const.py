@@ -478,6 +478,7 @@ CAM_ACT_PTZ_MOVE: Final = "ptz_move"
 CAM_ACT_PTZ_STOP: Final = "ptz_stop"
 CAM_ACT_PTZ_ZOOM: Final = "ptz_zoom"
 CAM_ACT_PTZ_PRESET: Final = "ptz_preset"
+CAM_ACT_PTZ_LIST_PRESETS: Final = "ptz_list_presets"
 CAM_ACT_PTZ_HOME: Final = "ptz_home"
 CAM_ACT_PTZ_TRACK_ON: Final = "ptz_track_on"
 CAM_ACT_PTZ_TRACK_OFF: Final = "ptz_track_off"
@@ -498,6 +499,7 @@ ALL_CAMERA_ACTIONS: Final[tuple[str, ...]] = (
     CAM_ACT_PTZ_STOP,
     CAM_ACT_PTZ_ZOOM,
     CAM_ACT_PTZ_PRESET,
+    CAM_ACT_PTZ_LIST_PRESETS,
     CAM_ACT_PTZ_HOME,
     CAM_ACT_PTZ_TRACK_ON,
     CAM_ACT_PTZ_TRACK_OFF,

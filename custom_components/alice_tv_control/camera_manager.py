@@ -29,6 +29,7 @@ from .cameras import (
     build_camera_intent_scenarios,
     build_deep_link,
     encode_snapshot_frame,
+    format_camera_presets_reply,
     format_camera_voice_reply,
     merge_settings_into_options,
     normalize_grid_layout,
@@ -45,6 +46,7 @@ from .const import (
     CAM_ACT_PREV,
     CAM_ACT_PTZ_HOLD_TOGGLE,
     CAM_ACT_PTZ_HOME,
+    CAM_ACT_PTZ_LIST_PRESETS,
     CAM_ACT_PTZ_MOVE,
     CAM_ACT_PTZ_PRESET,
     CAM_ACT_PTZ_STOP,
@@ -1147,9 +1149,13 @@ class AliceCameraManager:
         for cl in list(self._ws_clients_by_session.get(session_id) or ()):
             self._enqueue_drop_oldest(cl.ctrl_q, ws_msg)
 
-    def _broadcast_state(self, session_id: str, toast: str | None = None) -> None:
+    def _broadcast_state(
+        self, session_id: str, toast: str | None = None, *, open_presets: bool = False
+    ) -> None:
         st = self.get_session_state(session_id)
         payload = self.build_state_payload(st.area_id, session_id=st.session_id)
+        if open_presets and isinstance(payload.get("state"), dict):
+            payload["state"]["open_presets"] = True
         if toast:
             payload["toast"] = toast
         self.broadcast(st.session_id, "state", payload)
@@ -1434,6 +1440,21 @@ class AliceCameraManager:
                 sid,
                 toast=f"Качество: {'Высокое' if state.quality == 'main' else 'Низкое'}",
             )
+
+        elif action == CAM_ACT_PTZ_LIST_PRESETS:
+            cam = self.get_camera(camera_id or state.active_camera)
+            if cam is None:
+                reply_msg = format_camera_voice_reply(
+                    action, error="Сначала откройте нужную камеру"
+                )
+            else:
+                reply_msg = format_camera_presets_reply(cam)
+                if cam.ptz.presets:
+                    toast = f"{cam.name}: {len(cam.ptz.presets)} пресетов"
+                    self._broadcast_state(sid, toast=toast, open_presets=True)
+                else:
+                    toast = f"{cam.name}: пресетов нет"
+                    self._broadcast_state(sid, toast=toast)
 
         elif action == CAM_ACT_PTZ_HOLD_TOGGLE:
             cam = self.get_camera(camera_id or state.active_camera)

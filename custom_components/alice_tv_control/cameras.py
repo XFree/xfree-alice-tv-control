@@ -16,6 +16,7 @@ from .const import (
     CAM_ACT_NEXT,
     CAM_ACT_PREV,
     CAM_ACT_PTZ_HOME,
+    CAM_ACT_PTZ_LIST_PRESETS,
     CAM_ACT_PTZ_MOVE,
     CAM_ACT_PTZ_PRESET,
     CAM_ACT_PTZ_TRACK_OFF,
@@ -644,6 +645,15 @@ def build_camera_intent_scenarios(
             CameraVoiceCommand(action=CAM_ACT_PTZ_TRACK_OFF),
             ("Выключи слежение", "Слежение выключи", "Автослежение выключи"),
         ),
+        (
+            CameraVoiceCommand(action=CAM_ACT_PTZ_LIST_PRESETS),
+            (
+                "Предустановки на камере",
+                "Пресеты на камере",
+                "Какие пресеты на камере",
+                "Список пресетов камеры",
+            ),
+        ),
     ]
 
     for idx, (word, ord_word) in _RU_NUMBERS.items():
@@ -773,6 +783,36 @@ def format_camera_voice_reply(
     if action == CAM_ACT_PTZ_PRESET:
         return f"Включаю {preset_name}" if preset_name else "Переключаю пресет"
     return "Готово"
+
+
+def format_camera_presets_reply(cam: CameraRecord) -> str:
+    """Build a Russian TTS summary of available presets for the active camera."""
+    if not cam.ptz.is_ptz or not cam.ptz.presets:
+        return f"На камере {cam.name} предустановок нет"
+
+    numbered: list[str] = []
+    for idx, preset in enumerate(cam.ptz.presets[:4], start=1):
+        if preset.role == "home":
+            numbered.append(f"{idx} — {preset.label} (команда «Камеру домой»)")
+        elif preset.role == "track_on":
+            numbered.append(f"{idx} — {preset.label} (команда «Включи слежение»)")
+        elif preset.role == "track_off":
+            numbered.append(f"{idx} — {preset.label} (команда «Выключи слежение»)")
+        else:
+            numbered.append(f"{idx} — {preset.label}")
+
+    extra_voice = [
+        f"«Камеру на {preset.voice[0]}»"
+        for preset in cam.ptz.presets
+        if preset.role not in ("home", "track_on", "track_off") and preset.voice
+    ]
+
+    text = f"Предустановки камеры {cam.name}: " + ", ".join(numbered)
+    if extra_voice:
+        text += f". Голосом также доступно: {', '.join(extra_voice[:4])}"
+    if len(cam.ptz.presets) > 4:
+        text += f". Всего на экране {len(cam.ptz.presets)} пресетов"
+    return text + "."
 
 
 def is_authorized_request(

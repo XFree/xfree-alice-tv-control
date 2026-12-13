@@ -727,6 +727,55 @@ def test_apk_qr_svg_and_translations() -> None:
         assert svg is None
 
 
+def test_ptz_list_presets_voice_command_and_reply() -> None:
+    ptz_cam = cameras.CameraRecord(
+        camera_id="camera_street_pole",
+        entity_id="camera.camera_street_pole",
+        name="Столб (улица)",
+        enabled=True,
+        main_stream="camera_street_pole",
+        sub_stream="camera_street_pole_sub",
+        ptz=cameras.CameraPtzInfo(
+            has_pt=True,
+            presets=(
+                cameras.PtzPresetSpec(id="preset002", label="Дом", role="home", voice=("дом",)),
+                cameras.PtzPresetSpec(id="preset080", label="Слежение вкл", role="track_on", voice=("слежение вкл",)),
+                cameras.PtzPresetSpec(id="preset081", label="Слежение выкл", role="track_off", voice=("слежение выкл",)),
+                cameras.PtzPresetSpec(id="preset090", label="ИК авто"),
+                cameras.PtzPresetSpec(id="preset071", label="Круиз", voice=("круиз",)),
+            ),
+        ),
+    )
+    plain_cam = cameras.CameraRecord(
+        camera_id="camera_aquarium",
+        entity_id="camera.camera_aquarium",
+        name="Аквариум",
+        enabled=True,
+        main_stream="camera_aquarium",
+        sub_stream="camera_aquarium",
+        ptz=cameras.CameraPtzInfo(),
+    )
+
+    assert const.CAM_ACT_PTZ_LIST_PRESETS in const.ALL_CAMERA_ACTIONS
+    scenarios = cameras.build_camera_intent_scenarios([ptz_cam, plain_cam])
+    for phrase in ("Предустановки на камере", "Какие пресеты на камере"):
+        cmd = cameras.match_camera_voice_command(phrase, scenarios)
+        assert cmd is not None
+        assert cmd.action == const.CAM_ACT_PTZ_LIST_PRESETS
+
+    reply = cameras.format_camera_presets_reply(ptz_cam)
+    assert "Столб (улица)" in reply
+    assert "1 — Дом (команда «Камеру домой»)" in reply
+    assert "2 — Слежение вкл (команда «Включи слежение»)" in reply
+    assert "3 — Слежение выкл (команда «Выключи слежение»)" in reply
+    assert "4 — ИК авто" in reply
+    assert "«Камеру на круиз»" in reply
+    assert "Всего на экране 5 пресетов." in reply
+
+    plain_reply = cameras.format_camera_presets_reply(plain_cam)
+    assert plain_reply == "На камере Аквариум предустановок нет"
+
+
 
 
 
