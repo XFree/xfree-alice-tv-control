@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hmac
+import io
 import ipaddress
 import re
 from typing import Any
@@ -1117,4 +1118,43 @@ def merge_settings_into_options(
         opts[CONF_CAMERAS_PTZ_CONFIG] = ptz_cfg
 
     return opts
+
+
+def render_qr_svg(text: str) -> bytes | None:
+    """Render a QR code as SVG bytes using segno (bundled in HA) or pyqrcode."""
+    payload = str(text or "").strip()
+    if not payload:
+        return None
+    try:
+        import segno  # type: ignore[import-not-found]
+    except ImportError:
+        segno = None
+    if segno is not None:
+        buf = io.BytesIO()
+        qr = segno.make(payload, error="m")
+        qr.save(
+            buf,
+            kind="svg",
+            scale=4,
+            border=2,
+            light="#ffffff",
+            dark="#111827",
+            xmldecl=False,
+        )
+        return buf.getvalue()
+    try:
+        import pyqrcode  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    buf = io.BytesIO()
+    qr = pyqrcode.create(payload, error="M")
+    qr.svg(
+        buf,
+        scale=4,
+        quiet_zone=2,
+        background="#ffffff",
+        module_color="#111827",
+        xmldecl=False,
+    )
+    return buf.getvalue()
 

@@ -335,7 +335,12 @@ export class AliceCameraApp extends BaseLightElement {
     }
     if (payload.deep_link) this._deepLinkUrl = payload.deep_link;
     if (payload.app_download_url) this._apkUrl = this._api.url(payload.app_download_url);
-    this._installPrompt.updateLinks({ apkUrl: this._apkUrl, deepLinkUrl: this._deepLinkUrl });
+    this._installPrompt.updateLinks({
+      apkUrl: this._apkUrl,
+      apkDirectUrl: payload.apk_direct_url || "",
+      apkQrUrl: this._api.url("/api/alice_tv_control/apk_qr.svg"),
+      deepLinkUrl: this._deepLinkUrl,
+    });
 
     if (Array.isArray(payload.cameras)) this._cameras = payload.cameras;
     if (payload.state) this._state = payload.state;

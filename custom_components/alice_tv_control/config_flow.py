@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 import secrets
@@ -568,9 +569,18 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                 ),
             }
         )
+        apk_url = (
+            str(opts.get(CONF_CAMERAS_APK_URL) or DEFAULT_CAMERAS_APK_URL).strip()
+            or DEFAULT_CAMERAS_APK_URL
+        )
+        qr_ver = hashlib.sha1(apk_url.encode("utf-8")).hexdigest()[:8]
         return self.async_show_form(
             step_id="cameras",
             data_schema=schema,
+            description_placeholders={
+                "apk_url": apk_url,
+                "apk_qr_url": f"/api/alice_tv_control/apk_qr.svg?v={qr_ver}",
+            },
             errors=errors,
         )
 

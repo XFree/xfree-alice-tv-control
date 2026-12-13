@@ -706,6 +706,28 @@ def test_background_tasks_use_async_create_background_task() -> None:
     asyncio.run(_run())
 
 
+def test_apk_qr_svg_and_translations() -> None:
+    import json
+
+    for rel in ("strings.json", "translations/ru.json", "translations/en.json"):
+        data = json.loads((PKG_DIR / rel).read_text(encoding="utf-8"))
+        desc = data["options"]["step"]["cameras"]["description"]
+        assert "{apk_url}" in desc, f"missing {{apk_url}} in {rel}"
+        assert "{apk_qr_url}" in desc, f"missing {{apk_qr_url}} in {rel}"
+
+    assert cameras.render_qr_svg("") is None
+    svg = cameras.render_qr_svg(const.DEFAULT_CAMERAS_APK_URL)
+    has_lib = (
+        importlib.util.find_spec("segno") is not None
+        or importlib.util.find_spec("pyqrcode") is not None
+    )
+    if has_lib:
+        assert isinstance(svg, bytes) and b"<svg" in svg
+    else:
+        assert svg is None
+
+
+
 
 
 

@@ -42,6 +42,7 @@
       },
       "cameras": {
         "title": "Камеры Frigate и PTZ на ТВ",
+        "description": "Android TV приложение **BlueHome Камеры**: [Скачать последний APK с GitHub]({apk_url})\n\n![QR-код для скачивания APK]({apk_qr_url})",
         "data": {
           "cameras_enabled": "Включить модуль камер Frigate и голосовое PTZ-управление",
           "frigate_url": "URL Frigate NVR",

@@ -7,6 +7,8 @@ export class AliceInstallPrompt extends BaseLightElement {
     this.isOpen = false;
     this._focusIdx = 0;
     this._apkUrl = "/api/alice_tv_control/app.apk";
+    this._apkDirectUrl = "";
+    this._apkQrUrl = "/api/alice_tv_control/apk_qr.svg";
     this._deepLinkUrl = "alicecam://open";
     this._onClosed = null;
     this._built = false;
@@ -47,6 +49,33 @@ export class AliceInstallPrompt extends BaseLightElement {
       onClick: () => this.close(),
     });
 
+    this._qrImg = el("img", {
+      class: "install-qr-img",
+      src: this._apkQrUrl,
+      alt: "QR APK",
+    });
+    this._directLink = el(
+      "a",
+      {
+        class: "install-direct-link",
+        href: this._apkDirectUrl || this._apkUrl,
+        target: "_blank",
+        rel: "noopener",
+      },
+      this._apkDirectUrl || "GitHub Releases APK"
+    );
+    this._qrRow = el("div", { class: "install-qr-row" }, [
+      this._qrImg,
+      el("div", { class: "install-qr-meta" }, [
+        el(
+          "div",
+          { class: "install-qr-label" },
+          "Отсканируйте телефоном или откройте ссылку в Downloader на Android TV:"
+        ),
+        this._directLink,
+      ]),
+    ]);
+
     this.appendChild(
       el("div", { class: "install-card" }, [
         el("div", { class: "install-badge" }, "Android TV / Приставка"),
@@ -56,17 +85,30 @@ export class AliceInstallPrompt extends BaseLightElement {
           {},
           "Похоже, вы открыли камеры в обычном браузере. В нативном приложении нет адресной строки, полностью работают кнопки пульта (включая PTZ) и поддерживается запуск голосом через Алису."
         ),
+        this._qrRow,
         el("div", { class: "install-actions" }, [this._btnApk, this._btnNative, this._btnBrowser]),
         el("div", { class: "install-hint" }, "Пульт: ◀ / ▶ выбор кнопки · OK подтвердить · Back продолжить в браузере"),
       ])
     );
   }
 
-  updateLinks({ apkUrl, deepLinkUrl }) {
+  updateLinks({ apkUrl, apkDirectUrl, apkQrUrl, deepLinkUrl }) {
     this._ensureDom();
     if (apkUrl) {
       this._apkUrl = apkUrl;
       this._btnApk.href = apkUrl;
+    }
+    if (apkDirectUrl !== undefined) {
+      this._apkDirectUrl = apkDirectUrl;
+    }
+    if (apkQrUrl) {
+      this._apkQrUrl = apkQrUrl;
+      this._qrImg.src = apkQrUrl;
+    }
+    const linkTarget = this._apkDirectUrl || this._apkUrl;
+    if (linkTarget) {
+      this._directLink.href = linkTarget;
+      this._directLink.textContent = this._apkDirectUrl || "Скачать APK";
     }
     if (deepLinkUrl) {
       this._deepLinkUrl = deepLinkUrl;

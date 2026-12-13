@@ -21,8 +21,15 @@ from .cameras import (
     is_authorized_request,
     normalize_grid_layout,
     normalize_grid_mode,
+    render_qr_svg,
 )
-from .const import ALL_CAMERA_ACTIONS, DATA_CAMERA_MANAGER, DOMAIN, SERVICE_SYNC_INTENTS
+from .const import (
+    ALL_CAMERA_ACTIONS,
+    DATA_CAMERA_MANAGER,
+    DEFAULT_CAMERAS_APK_URL,
+    DOMAIN,
+    SERVICE_SYNC_INTENTS,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -94,6 +101,8 @@ class TvCamerasPageView(HomeAssistantView):
         is_panel = (request.query.get("panel") or "").strip().lower() in ("1", "true")
         token = _extract_token(request) or ""
 
+        state_payload = mgr.build_state_payload(area, session_id=raw_session or None)
+        state_payload["apk_direct_url"] = mgr.apk_url or DEFAULT_CAMERAS_APK_URL
         bootstrap = {
             "area": area,
             "sessionId": raw_session,
@@ -102,7 +111,7 @@ class TvCamerasPageView(HomeAssistantView):
             "gridModeOverride": grid_mode_override,
             "isPanel": is_panel,
             "token": token,
-            "state": mgr.build_state_payload(area, session_id=raw_session or None),
+            "state": state_payload,
         }
         html = raw_html.replace(
             "= __ALICE_CAM_BOOTSTRAP__",
@@ -216,6 +225,31 @@ class TvCamerasApkView(HomeAssistantView):
         return web.Response(status=404, text="APK not available")
 
 
+class TvCamerasApkQrView(HomeAssistantView):
+    """Serve local SVG QR code pointing to the Android TV APK download URL."""
+
+    url = "/api/alice_tv_control/apk_qr.svg"
+    name = "api:alice_tv_control:apk_qr"
+    requires_auth = False
+
+    async def get(self, request: web.Request) -> web.Response:
+        hass: HomeAssistant = request.app["hass"]
+        mgr = hass.data.get(DOMAIN, {}).get(DATA_CAMERA_MANAGER)
+        apk_url = (
+            mgr.apk_url
+            if isinstance(mgr, AliceCameraManager) and mgr.apk_url
+            else DEFAULT_CAMERAS_APK_URL
+        )
+        svg = await hass.async_add_executor_job(render_qr_svg, apk_url)
+        if svg is None:
+            return web.Response(status=503, text="QR encoder unavailable")
+        return web.Response(
+            body=svg,
+            content_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+
 class TvCamerasStateView(HomeAssistantView):
     """Return current room viewer state & camera list."""
 
@@ -235,7 +269,9 @@ class TvCamerasStateView(HomeAssistantView):
         await mgr.async_refresh_cameras(force=force)
         area = (request.query.get("area") or mgr.default_area_id()).strip()
         raw_session = (request.query.get("session") or "").strip() or None
-        return web.json_response(mgr.build_state_payload(area, session_id=raw_session))
+        payload = mgr.build_state_payload(area, session_id=raw_session)
+        payload["apk_direct_url"] = mgr.apk_url or DEFAULT_CAMERAS_APK_URL
+        return web.json_response(payload)
 
 
 class TvCamerasEventsView(HomeAssistantView):
@@ -745,6 +781,7 @@ def register_camera_views(hass: HomeAssistant) -> None:
     hass.http.register_view(TvCamerasPageView())
     hass.http.register_view(TvCamerasAssetView())
     hass.http.register_view(TvCamerasApkView())
+    hass.http.register_view(TvCamerasApkQrView())
     hass.http.register_view(TvCamerasStateView())
     hass.http.register_view(TvCamerasEventsView())
     hass.http.register_view(TvCamerasWsView())

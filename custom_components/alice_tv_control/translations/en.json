@@ -42,6 +42,7 @@
       },
       "cameras": {
         "title": "Frigate Cameras & PTZ on TV",
+        "description": "Android TV app **BlueHome Cameras**: [Download latest APK from GitHub]({apk_url})\n\n![APK download QR code]({apk_qr_url})",
         "data": {
           "cameras_enabled": "Enable Frigate cameras module & voice PTZ",
           "frigate_url": "Frigate NVR URL",
