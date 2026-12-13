@@ -14,6 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      version_code: ${{ steps.ver.outputs.version_code }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,7 +28,9 @@ jobs:
         name: Validate manifest version & run tests
         run: |
           VERSION="$(python -c 'import json; print(json.load(open("custom_components/alice_tv_control/manifest.json"))["version"])')"
+          VERSION_CODE="$(python -c 'import re, sys; p = [int(re.match(r"^\d+", x).group(0)) if re.match(r"^\d+", x) else 0 for x in sys.argv[1].split("-", 1)[0].split(".")]; p += [0] * (3 - len(p)); print(p[0] * 10000 + p[1] * 100 + p[2])' "${VERSION}")"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
           if [[ "${GITHUB_REF_TYPE:-}" == "tag" ]]; then
             TAG_VER="${GITHUB_REF_NAME#v}"
             if [[ "${TAG_VER}" != "${VERSION}" ]]; then
@@ -67,11 +70,15 @@ jobs:
         env:
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS || 'bluehome123' }}
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          APP_VERSION_CODE: ${{ needs.verify.outputs.version_code }}
+          APP_VERSION_NAME: ${{ needs.verify.outputs.version }}
         run: |
           cd android_tv_app
           if [[ -n "${KEYSTORE_B64}" ]]; then
             echo "${KEYSTORE_B64}" | base64 -d > app/release.keystore
+            echo "[release] Loaded persistent keystore from ANDROID_KEYSTORE_BASE64"
           elif [[ ! -f app/release.keystore ]]; then
+            echo "[release] Generating ephemeral fallback keystore (ANDROID_KEYSTORE_BASE64 is unset)"
             keytool -genkeypair -v \
               -keystore app/release.keystore \
               -alias alicecameras \
@@ -79,7 +86,8 @@ jobs:
               -storepass "${KEYSTORE_PASS}" -keypass "${KEYSTORE_PASS}" \
               -dname "CN=XFree, OU=SmartHome, O=XFree, L=Local, C=RU"
           fi
-          KEYSTORE_PASS="${KEYSTORE_PASS}" gradle assembleRelease --no-daemon
+          echo "[release] Building APK: versionName=${APP_VERSION_NAME} versionCode=${APP_VERSION_CODE}"
+          KEYSTORE_PASS="${KEYSTORE_PASS}" APP_VERSION_CODE="${APP_VERSION_CODE}" APP_VERSION_NAME="${APP_VERSION_NAME}" gradle assembleRelease --no-daemon
           mkdir -p dist
           cp -f app/build/outputs/apk/release/app-release.apk dist/alice-tv-cameras.apk
       - uses: actions/upload-artifact@v4

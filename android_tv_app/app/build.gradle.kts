@@ -11,8 +11,8 @@ android {
         applicationId = "com.bluehome.alicecameras"
         minSdk = 24
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.6.0"
+        versionCode = System.getenv("APP_VERSION_CODE")?.toIntOrNull() ?: 700
+        versionName = System.getenv("APP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.7.0"
     }
 
     val ksFile = file("release.keystore")

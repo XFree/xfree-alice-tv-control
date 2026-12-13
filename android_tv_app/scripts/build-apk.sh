@@ -22,9 +22,27 @@ if [ ! -f "${KEYSTORE_PATH}" ]; then
       -dname "CN=BlueHome, OU=SmartHome, O=BlueHome, L=Local, C=RU"
 fi
 
-echo "[build-apk] Compiling Release APK via Gradle..."
+MANIFEST_PATH="${APP_DIR}/../custom_components/alice_tv_control/manifest.json"
+if [ -z "${APP_VERSION_NAME:-}" ] && [ -f "${MANIFEST_PATH}" ]; then
+  APP_VERSION_NAME="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "${MANIFEST_PATH}")"
+fi
+APP_VERSION_NAME="${APP_VERSION_NAME:-0.7.0}"
+if [ -z "${APP_VERSION_CODE:-}" ]; then
+  APP_VERSION_CODE="$(python3 -c '
+import re, sys
+v = sys.argv[1].split("-", 1)[0]
+parts = [int(x) if x.isdigit() else 0 for x in v.split(".")]
+while len(parts) < 3:
+    parts.append(0)
+print(parts[0] * 10000 + parts[1] * 100 + parts[2])
+' "${APP_VERSION_NAME}")"
+fi
+
+echo "[build-apk] Compiling Release APK via Gradle (versionName=${APP_VERSION_NAME}, versionCode=${APP_VERSION_CODE})..."
 docker run --rm \
   -e KEYSTORE_PASS="${KEYSTORE_PASS}" \
+  -e APP_VERSION_CODE="${APP_VERSION_CODE}" \
+  -e APP_VERSION_NAME="${APP_VERSION_NAME}" \
   -v "${APP_DIR}:/workspace" \
   -v "alice-tv-gradle-cache:/root/.gradle" \
   "${IMAGE_NAME}" \
