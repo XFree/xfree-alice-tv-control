@@ -1,0 +1,1579 @@
+"""Runtime Frigate camera manager, PTZ auto-return, SSE hub, and voice dispatcher."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+import logging
+from pathlib import Path
+import time
+from typing import Any
+
+import aiohttp
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import Event, HomeAssistant, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.network import NoURLAvailableError, get_url
+
+from .adapters import TargetTV
+from .cameras import (
+    CAMERA_ID_RE,
+    CameraActivitySignal,
+    CameraIntentScenario,
+    CameraRecord,
+    CameraVoiceCommand,
+    PtzPresetSpec,
+    RoomViewerState,
+    build_camera_intent_scenarios,
+    build_deep_link,
+    encode_snapshot_frame,
+    format_camera_voice_reply,
+    merge_settings_into_options,
+    normalize_grid_layout,
+    normalize_grid_mode,
+    normalize_session_id,
+    parse_frigate_cameras,
+    sort_sensor_prefixes,
+)
+from .const import (
+    CAM_ACT_CAST_TO_TV,
+    CAM_ACT_CLOSE,
+    CAM_ACT_FOCUS_CAMERA,
+    CAM_ACT_NEXT,
+    CAM_ACT_PREV,
+    CAM_ACT_PTZ_HOLD_TOGGLE,
+    CAM_ACT_PTZ_HOME,
+    CAM_ACT_PTZ_MOVE,
+    CAM_ACT_PTZ_PRESET,
+    CAM_ACT_PTZ_STOP,
+    CAM_ACT_PTZ_TRACK_OFF,
+    CAM_ACT_PTZ_TRACK_ON,
+    CAM_ACT_PTZ_ZOOM,
+    CAM_ACT_QUALITY,
+    CAM_ACT_REFRESH,
+    CAM_ACT_SELECT_CAMERA,
+    CAM_ACT_SHOW_GRID,
+    CMD_POWER_ON,
+    CONF_CAMERAS_ACCESS_TOKEN,
+    CONF_CAMERAS_ALIASES,
+    CONF_CAMERAS_ALLOW_LAN_NO_AUTH,
+    CONF_CAMERAS_APK_URL,
+    CONF_CAMERAS_APP_URI,
+    CONF_CAMERAS_DEFAULT_AREA,
+    CONF_CAMERAS_ENABLED,
+    CONF_CAMERAS_FILL_IDLE_SLOTS,
+    CONF_CAMERAS_FULLSCREEN_QUALITY,
+    CONF_CAMERAS_GRID_FPS,
+    CONF_CAMERAS_GRID_LAYOUT,
+    CONF_CAMERAS_GRID_MODE,
+    CONF_CAMERAS_HIDE_DISABLED,
+    CONF_CAMERAS_LIVE_HOLD_SECONDS,
+    CONF_CAMERAS_LIVE_ROTATION_SECONDS,
+    CONF_CAMERAS_MAX_LIVE_STREAMS,
+    CONF_CAMERAS_MOSAIC_URL,
+    CONF_CAMERAS_PTZ_CONFIG,
+    CONF_CAMERAS_PTZ_STEP_SECONDS,
+    CONF_CAMERAS_SIDEBAR_PANEL,
+    CONF_CAMERAS_VOICE_RESPONSES,
+    CONF_FALLBACK_AREA_ID,
+    CONF_FRIGATE_URL,
+    CONF_GO2RTC_URL,
+    CONF_MANUAL_BINDINGS,
+    CONF_AUTO_BIND_BY_AREA,
+    DANGEROUS_ASECAM_PRESETS,
+    DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH,
+    DEFAULT_CAMERAS_APK_URL,
+    DEFAULT_CAMERAS_APP_URI,
+    DEFAULT_CAMERAS_ENABLED,
+    DEFAULT_CAMERAS_FILL_IDLE_SLOTS,
+    DEFAULT_CAMERAS_FULLSCREEN_QUALITY,
+    DEFAULT_CAMERAS_GRID_FPS,
+    DEFAULT_CAMERAS_GRID_LAYOUT,
+    DEFAULT_CAMERAS_GRID_MODE,
+    DEFAULT_CAMERAS_HIDE_DISABLED,
+    DEFAULT_CAMERAS_LIVE_HOLD_SECONDS,
+    DEFAULT_CAMERAS_LIVE_ROTATION_SECONDS,
+    DEFAULT_CAMERAS_MAX_LIVE_STREAMS,
+    DEFAULT_CAMERAS_MOSAIC_URL,
+    DEFAULT_CAMERAS_PTZ_STEP_SECONDS,
+    DEFAULT_CAMERAS_SIDEBAR_PANEL,
+    DEFAULT_CAMERAS_VOICE_RESPONSES,
+    DEFAULT_FRIGATE_URL,
+    DEFAULT_GO2RTC_URL,
+    DATA_SKIP_NEXT_RELOAD,
+    DOMAIN,
+    GRID_MODE_MOSAIC,
+    GRID_MODE_SNAPSHOTS,
+    PLATFORM_ANDROID_TV,
+    PTZ_MANUAL_WATCHDOG_SECONDS,
+)
+from .discovery import discover_room_media
+from .router import resolve_target_tv
+
+_LOGGER = logging.getLogger(__name__)
+
+_CACHE_TTL_SECONDS = 30.0
+_SESSION_IDLE_TTL_SECONDS = 3600.0
+
+
+def _strip_udp_candidates(sdp_text: str) -> str:
+    """Remove UDP ICE candidates so WebRTC peers negotiate ICE-TCP without Wi-Fi UDP drops."""
+    sep = "\r\n" if "\r\n" in sdp_text else "\n"
+    filtered = [
+        line
+        for line in sdp_text.splitlines()
+        if not (line.startswith("a=candidate:") and " udp " in line.lower())
+    ]
+    trailing = sep if sdp_text.endswith(("\r", "\n")) else ""
+    return sep.join(filtered) + trailing
+
+
+def _prefer_tcp_candidates(sdp_text: str) -> str:
+    """Drop UDP ICE candidates when passive ICE-TCP candidates are present."""
+    has_tcp = any(
+        line.startswith("a=candidate:") and " tcp " in line.lower()
+        for line in sdp_text.splitlines()
+    )
+    return _strip_udp_candidates(sdp_text) if has_tcp else sdp_text
+
+
+@dataclass(slots=True, eq=False)
+class _WsClient:
+    """Single connected WebSocket client (browser tab / HA panel / Android TV APK)."""
+
+    session_id: str
+    area_id: str
+    ctrl_q: asyncio.Queue[dict[str, Any]] = field(
+        default_factory=lambda: asyncio.Queue(maxsize=32)
+    )
+    frame_q: asyncio.Queue[bytes] = field(
+        default_factory=lambda: asyncio.Queue(maxsize=12)
+    )
+    wanted_cameras: set[str] = field(default_factory=set)
+
+
+class AliceCameraManager:
+    """Coordinates Frigate discovery, per-room SSE state, PTZ, and TV launching."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        *,
+        wake_fn: Callable[[HomeAssistant, ConfigEntry, TargetTV, str], Awaitable[None]],
+        announce_fn: Callable[[HomeAssistant, str | None, str], Awaitable[None]],
+        manual_bindings_fn: Callable[[HomeAssistant, ConfigEntry], dict[str, TargetTV]],
+        panel_sync_fn: Callable[[bool], Awaitable[None]] | None = None,
+        help_catalog_fn: Callable[[], Awaitable[dict[str, Any]]] | None = None,
+    ) -> None:
+        self.hass = hass
+        self.entry = entry
+        self._wake_fn = wake_fn
+        self._announce_fn = announce_fn
+        self._manual_bindings_fn = manual_bindings_fn
+        self._panel_sync_fn = panel_sync_fn
+        self._help_catalog_fn = help_catalog_fn
+
+        self._cameras: list[CameraRecord] = []
+        self._all_cameras: list[CameraRecord] = []
+        self._go2rtc_streams: list[str] = []
+        self._scenarios: list[CameraIntentScenario] = []
+        self._last_refresh_mono: float = 0.0
+        self._last_error: str | None = None
+        self._refresh_lock = asyncio.Lock()
+
+        self._sessions: dict[str, RoomViewerState] = {}
+        self._room_states = self._sessions
+        self._subscribers: dict[str, set[asyncio.Queue[tuple[str, dict[str, Any]]]]] = {}
+        self._ws_clients_by_session: dict[str, set[_WsClient]] = {}
+        self._all_ws_clients: set[_WsClient] = set()
+        self._snapshot_hub_task: asyncio.Task[None] | None = None
+        self._ptz_stop_tasks: dict[str, asyncio.Task[None]] = {}
+        self._auto_return_tasks: dict[str, asyncio.Task[None]] = {}
+        self._return_deadlines: dict[str, float] = {}
+        self._hold_return_by_camera: dict[str, bool] = {}
+
+        self._activity_signals: dict[str, CameraActivitySignal] = {}
+        self._sensor_map: dict[str, tuple[str, str]] = {}
+        self._cam_sensors: dict[str, dict[str, set[str]]] = {}
+        self._unsub_state_listener: Callable[[], None] | None = None
+        self._last_live_by_session: dict[str, tuple[list[str], dict[str, str]]] = {}
+        self._focused_camera_by_session: dict[str, str] = {}
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.entry.options.get(CONF_CAMERAS_ENABLED, DEFAULT_CAMERAS_ENABLED))
+
+    @property
+    def frigate_url(self) -> str:
+        return str(self.entry.options.get(CONF_FRIGATE_URL, DEFAULT_FRIGATE_URL)).strip().rstrip("/")
+
+    @property
+    def go2rtc_url(self) -> str:
+        return str(self.entry.options.get(CONF_GO2RTC_URL, DEFAULT_GO2RTC_URL)).strip().rstrip("/")
+
+    @property
+    def mosaic_url(self) -> str:
+        return (
+            str(self.entry.options.get(CONF_CAMERAS_MOSAIC_URL, DEFAULT_CAMERAS_MOSAIC_URL))
+            .strip()
+            .rstrip("/")
+        )
+
+    @property
+    def hide_disabled(self) -> bool:
+        return bool(
+            self.entry.options.get(CONF_CAMERAS_HIDE_DISABLED, DEFAULT_CAMERAS_HIDE_DISABLED)
+        )
+
+    @property
+    def voice_responses(self) -> bool:
+        return bool(
+            self.entry.options.get(
+                CONF_CAMERAS_VOICE_RESPONSES, DEFAULT_CAMERAS_VOICE_RESPONSES
+            )
+        )
+
+    @property
+    def app_uri(self) -> str:
+        return str(self.entry.options.get(CONF_CAMERAS_APP_URI, DEFAULT_CAMERAS_APP_URI)).strip()
+
+    @property
+    def apk_url(self) -> str:
+        return str(self.entry.options.get(CONF_CAMERAS_APK_URL, DEFAULT_CAMERAS_APK_URL)).strip()
+
+    @property
+    def allow_lan_no_auth(self) -> bool:
+        return bool(
+            self.entry.options.get(
+                CONF_CAMERAS_ALLOW_LAN_NO_AUTH, DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH
+            )
+        )
+
+    @property
+    def access_token(self) -> str:
+        return str(self.entry.options.get(CONF_CAMERAS_ACCESS_TOKEN) or "").strip()
+
+    @property
+    def ptz_step_seconds(self) -> float:
+        try:
+            return max(
+                0.2,
+                min(
+                    3.0,
+                    float(
+                        self.entry.options.get(
+                            CONF_CAMERAS_PTZ_STEP_SECONDS, DEFAULT_CAMERAS_PTZ_STEP_SECONDS
+                        )
+                    ),
+                ),
+            )
+        except (TypeError, ValueError):
+            return DEFAULT_CAMERAS_PTZ_STEP_SECONDS
+
+    @property
+    def default_fullscreen_quality(self) -> str:
+        val = str(
+            self.entry.options.get(
+                CONF_CAMERAS_FULLSCREEN_QUALITY, DEFAULT_CAMERAS_FULLSCREEN_QUALITY
+            )
+        ).strip().lower()
+        return "sub" if val == "sub" else "main"
+
+    @property
+    def grid_mode(self) -> str:
+        mode = normalize_grid_mode(
+            self.entry.options.get(CONF_CAMERAS_GRID_MODE, DEFAULT_CAMERAS_GRID_MODE)
+        )
+        if mode == GRID_MODE_MOSAIC and not self.mosaic_url:
+            return GRID_MODE_SNAPSHOTS
+        return mode
+
+    @property
+    def grid_layout(self) -> str:
+        return normalize_grid_layout(
+            self.entry.options.get(CONF_CAMERAS_GRID_LAYOUT, DEFAULT_CAMERAS_GRID_LAYOUT)
+        )
+
+    @property
+    def grid_fps(self) -> float:
+        try:
+            return max(
+                0.5,
+                min(
+                    5.0,
+                    float(self.entry.options.get(CONF_CAMERAS_GRID_FPS, DEFAULT_CAMERAS_GRID_FPS)),
+                ),
+            )
+        except (TypeError, ValueError):
+            return DEFAULT_CAMERAS_GRID_FPS
+
+    @property
+    def max_live_streams(self) -> int:
+        try:
+            return max(
+                1,
+                min(
+                    4,
+                    int(
+                        self.entry.options.get(
+                            CONF_CAMERAS_MAX_LIVE_STREAMS, DEFAULT_CAMERAS_MAX_LIVE_STREAMS
+                        )
+                    ),
+                ),
+            )
+        except (TypeError, ValueError):
+            return DEFAULT_CAMERAS_MAX_LIVE_STREAMS
+
+    @property
+    def live_hold_seconds(self) -> int:
+        try:
+            return max(
+                5,
+                min(
+                    120,
+                    int(
+                        self.entry.options.get(
+                            CONF_CAMERAS_LIVE_HOLD_SECONDS, DEFAULT_CAMERAS_LIVE_HOLD_SECONDS
+                        )
+                    ),
+                ),
+            )
+        except (TypeError, ValueError):
+            return DEFAULT_CAMERAS_LIVE_HOLD_SECONDS
+
+    @property
+    def live_rotation_seconds(self) -> int:
+        try:
+            return max(
+                5,
+                min(
+                    120,
+                    int(
+                        self.entry.options.get(
+                            CONF_CAMERAS_LIVE_ROTATION_SECONDS,
+                            DEFAULT_CAMERAS_LIVE_ROTATION_SECONDS,
+                        )
+                    ),
+                ),
+            )
+        except (TypeError, ValueError):
+            return DEFAULT_CAMERAS_LIVE_ROTATION_SECONDS
+
+    @property
+    def fill_idle_slots(self) -> bool:
+        return bool(
+            self.entry.options.get(
+                CONF_CAMERAS_FILL_IDLE_SLOTS, DEFAULT_CAMERAS_FILL_IDLE_SLOTS
+            )
+        )
+
+    @property
+    def sidebar_panel_enabled(self) -> bool:
+        return bool(
+            self.entry.options.get(
+                CONF_CAMERAS_SIDEBAR_PANEL, DEFAULT_CAMERAS_SIDEBAR_PANEL
+            )
+        )
+
+    def default_area_id(self) -> str:
+        configured = str(self.entry.options.get(CONF_CAMERAS_DEFAULT_AREA) or "").strip()
+        if configured:
+            return configured
+        fallback = str(self.entry.options.get(CONF_FALLBACK_AREA_ID) or "").strip()
+        if fallback:
+            return fallback
+        areas = discover_room_media(self.hass)
+        for aid, bucket in areas.items():
+            if bucket.primary_tv and bucket.primary_tv.platform == PLATFORM_ANDROID_TV:
+                return aid
+        return next(iter(areas), "gostinaia")
+
+    def get_ha_lan_url(self) -> str:
+        try:
+            return get_url(self.hass, allow_external=False, allow_cloud=False).rstrip("/")
+        except NoURLAvailableError:
+            return "http://192.168.31.30:8123"
+
+    def find_local_apk_path(self) -> Path | None:
+        www_path = Path(self.hass.config.path("www/alice-tv-cameras.apk"))
+        if www_path.is_file():
+            return www_path
+        bundled = Path(__file__).parent / "frontend" / "downloads" / "alice-tv-cameras.apk"
+        if bundled.is_file():
+            return bundled
+        return None
+
+    async def async_start(self) -> None:
+        """Initialize camera metadata and occupancy/motion listeners."""
+        if not self.enabled:
+            return
+        await self.async_refresh_cameras(force=True)
+        self._refresh_sensor_subscriptions()
+
+    async def async_stop(self) -> None:
+        if self._snapshot_hub_task:
+            self._snapshot_hub_task.cancel()
+            self._snapshot_hub_task = None
+        if self._unsub_state_listener:
+            self._unsub_state_listener()
+            self._unsub_state_listener = None
+        for task in list(self._ptz_stop_tasks.values()):
+            task.cancel()
+        self._ptz_stop_tasks.clear()
+        for task in list(self._auto_return_tasks.values()):
+            task.cancel()
+        self._auto_return_tasks.clear()
+
+    def _refresh_sensor_subscriptions(self) -> None:
+        """Discover Frigate occupancy/motion binary sensors and subscribe to state changes."""
+        if self._unsub_state_listener:
+            self._unsub_state_listener()
+            self._unsub_state_listener = None
+
+        cams = self._all_cameras or self._cameras
+        if not cams or not self.enabled:
+            self._sensor_map.clear()
+            self._cam_sensors.clear()
+            return
+
+        prefixes: list[tuple[str, str]] = []
+        for cam in cams:
+            cid = cam.camera_id
+            short = cid[7:] if cid.startswith("camera_") else cid
+            prefixes.append((f"binary_sensor.{cid}_", cid))
+            if short != cid:
+                prefixes.append((f"binary_sensor.{short}_", cid))
+        prefixes = sort_sensor_prefixes(prefixes)
+
+        sensor_map: dict[str, tuple[str, str]] = {}
+        cam_sensors: dict[str, dict[str, set[str]]] = {
+            cam.camera_id: {"object": set(), "motion": set()} for cam in cams
+        }
+        for st in self.hass.states.async_all("binary_sensor"):
+            eid = st.entity_id
+            for pref, cid in prefixes:
+                if not eid.startswith(pref):
+                    continue
+                if eid.endswith("_occupancy"):
+                    sensor_map[eid] = (cid, "object")
+                    cam_sensors[cid]["object"].add(eid)
+                elif eid.endswith("_motion"):
+                    sensor_map[eid] = (cid, "motion")
+                    cam_sensors[cid]["motion"].add(eid)
+                break
+
+        self._sensor_map = sensor_map
+        self._cam_sensors = cam_sensors
+        now_mono = time.monotonic()
+        for cid in cam_sensors:
+            self._recompute_camera_signal(cid, now_mono=now_mono, seed=True)
+
+        if sensor_map:
+            self._unsub_state_listener = async_track_state_change_event(
+                self.hass,
+                list(sensor_map.keys()),
+                self._on_sensor_state_change,
+            )
+
+    def _recompute_camera_signal(
+        self, camera_id: str, *, now_mono: float, seed: bool = False
+    ) -> bool:
+        """Recompute aggregated object/motion activity for one camera. Returns True if changed."""
+        groups = self._cam_sensors.get(camera_id)
+        if not groups:
+            return False
+
+        obj_on = any(
+            (st := self.hass.states.get(eid)) is not None and st.state == "on"
+            for eid in groups["object"]
+        )
+        mot_on = any(
+            (st := self.hass.states.get(eid)) is not None and st.state == "on"
+            for eid in groups["motion"]
+        )
+        sig = self._activity_signals.get(camera_id)
+        if sig is None:
+            sig = CameraActivitySignal(
+                object_active=obj_on,
+                object_last_changed=now_mono if obj_on else 0.0,
+                motion_active=mot_on,
+                motion_last_changed=now_mono if mot_on else 0.0,
+            )
+            self._activity_signals[camera_id] = sig
+            return obj_on or mot_on
+
+        changed = False
+        if sig.object_active != obj_on:
+            sig.object_active = obj_on
+            sig.object_last_changed = now_mono
+            changed = True
+        elif seed and obj_on and sig.object_last_changed == 0.0:
+            sig.object_last_changed = now_mono
+
+        if sig.motion_active != mot_on:
+            sig.motion_active = mot_on
+            sig.motion_last_changed = now_mono
+            changed = True
+        elif seed and mot_on and sig.motion_last_changed == 0.0:
+            sig.motion_last_changed = now_mono
+        return changed
+
+    @callback
+    def _on_sensor_state_change(self, event: Event) -> None:
+        entity_id = str(event.data.get("entity_id") or "")
+        mapping = self._sensor_map.get(entity_id)
+        if not mapping:
+            return
+        camera_id, _kind = mapping
+        if not self._recompute_camera_signal(camera_id, now_mono=time.monotonic()):
+            return
+        if self._subscribers or self._ws_clients_by_session:
+            self._broadcast_all_sessions()
+
+    def _active_session_ids(self) -> list[str]:
+        return list(self._subscribers.keys() | self._ws_clients_by_session.keys())
+
+    def _create_bg_task(self, coro: Any, name: str) -> asyncio.Task[Any]:
+        bg = getattr(self.hass, "async_create_background_task", None)
+        if callable(bg):
+            return bg(coro, name=name)
+        return self.hass.async_create_task(coro)
+
+    def _prune_idle_sessions(self) -> None:
+        now = time.monotonic()
+        stale = [
+            sid
+            for sid, st in self._sessions.items()
+            if not sid.startswith("tv:")
+            and st.connected_clients == 0
+            and st.last_seen_mono > 0.0
+            and (now - st.last_seen_mono) > _SESSION_IDLE_TTL_SECONDS
+        ]
+        for sid in stale:
+            self._sessions.pop(sid, None)
+            self._last_live_by_session.pop(sid, None)
+            self._focused_camera_by_session.pop(sid, None)
+
+    def get_live_selection(
+        self,
+        area_id: str,
+        *,
+        session_id: str | None = None,
+        now_mono: float | None = None,
+    ) -> tuple[list[str], dict[str, str]]:
+        """Kept for state payload backward compatibility (1-stream mosaic needs no per-tile slots)."""
+        return [], {}
+
+    async def async_refresh_cameras(self, *, force: bool = False) -> list[CameraRecord]:
+        now = time.monotonic()
+        if not force and self._cameras and (now - self._last_refresh_mono) < _CACHE_TTL_SECONDS:
+            return self._cameras
+
+        async with self._refresh_lock:
+            now = time.monotonic()
+            if not force and self._cameras and (now - self._last_refresh_mono) < _CACHE_TTL_SECONDS:
+                return self._cameras
+
+            session = async_get_clientsession(self.hass)
+            base = self.frigate_url
+            try:
+                async with session.get(
+                    f"{base}/api/config",
+                    timeout=aiohttp.ClientTimeout(total=8),
+                ) as resp:
+                    if resp.status != 200:
+                        raise RuntimeError(f"Frigate /api/config HTTP {resp.status}")
+                    frigate_cfg = await resp.json()
+            except Exception as err:  # noqa: BLE001
+                self._last_error = str(err)
+                _LOGGER.warning("alice_tv_control cameras: Frigate fetch failed (%s): %s", base, err)
+                return self._cameras
+
+            raw_cams = frigate_cfg.get("cameras") if isinstance(frigate_cfg, dict) else {}
+            onvif_cams: list[str] = []
+            if isinstance(raw_cams, dict):
+                for cid, cdata in raw_cams.items():
+                    if not isinstance(cdata, dict) or not CAMERA_ID_RE.match(str(cid)):
+                        continue
+                    onvif = cdata.get("onvif")
+                    if isinstance(onvif, dict) and onvif.get("host"):
+                        onvif_cams.append(str(cid))
+
+            async def _fetch_ptz(cam_id: str) -> tuple[str, dict[str, Any]]:
+                try:
+                    async with session.get(
+                        f"{base}/api/{cam_id}/ptz/info",
+                        timeout=aiohttp.ClientTimeout(total=5),
+                    ) as pr:
+                        if pr.status == 200:
+                            data = await pr.json()
+                            return cam_id, data if isinstance(data, dict) else {}
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.debug("ptz/info %s failed: %s", cam_id, err)
+                return cam_id, {}
+
+            ptz_map: dict[str, dict[str, Any]] = {}
+            if onvif_cams:
+                results = await asyncio.gather(*(_fetch_ptz(cid) for cid in onvif_cams))
+                ptz_map = dict(results)
+
+            aliases_cfg = self.entry.options.get(CONF_CAMERAS_ALIASES)
+            ptz_cfg = self.entry.options.get(CONF_CAMERAS_PTZ_CONFIG)
+            all_records = parse_frigate_cameras(
+                frigate_cfg,
+                ptz_map,
+                hide_disabled=False,
+                aliases_cfg=aliases_cfg if isinstance(aliases_cfg, dict) else None,
+                ptz_cfg=ptz_cfg if isinstance(ptz_cfg, dict) else None,
+                default_fullscreen_quality=self.default_fullscreen_quality,
+            )
+            records = (
+                [r for r in all_records if r.enabled] if self.hide_disabled else list(all_records)
+            )
+            self._all_cameras = all_records
+            self._cameras = records
+            self._scenarios = build_camera_intent_scenarios(
+                records, include_disabled=not self.hide_disabled
+            )
+            self._last_refresh_mono = time.monotonic()
+            self._last_error = None
+            self._refresh_sensor_subscriptions()
+            return self._cameras
+
+    async def async_get_go2rtc_streams(self) -> list[str]:
+        session = async_get_clientsession(self.hass)
+        try:
+            async with session.get(
+                f"{self.go2rtc_url}/api/streams",
+                timeout=aiohttp.ClientTimeout(total=4),
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    if isinstance(data, dict):
+                        self._go2rtc_streams = sorted(str(k) for k in data.keys())
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("go2rtc /api/streams fetch failed: %s", err)
+        return self._go2rtc_streams
+
+    async def async_get_settings_payload(self, area_id: str) -> dict[str, Any]:
+        await self.async_refresh_cameras(force=not self._all_cameras)
+        go2rtc_streams = await self.async_get_go2rtc_streams()
+        aid = area_id or self.default_area_id()
+        areas = discover_room_media(self.hass)
+        area_list = [
+            {
+                "area_id": b.area_id,
+                "name": b.area_name,
+                "has_tv": bool(b.primary_tv),
+            }
+            for b in sorted(areas.values(), key=lambda x: x.area_name.casefold())
+            if b.primary_tv
+        ]
+        aliases_cfg = self.entry.options.get(CONF_CAMERAS_ALIASES)
+        cam_items: list[dict[str, Any]] = []
+        for cam in self._all_cameras:
+            alias_entry = (
+                aliases_cfg.get(cam.camera_id)
+                if isinstance(aliases_cfg, dict)
+                else None
+            )
+            override_q = "inherit"
+            if isinstance(alias_entry, dict):
+                raw_q = str(alias_entry.get("default_quality") or "").strip().lower()
+                if raw_q in ("main", "sub"):
+                    override_q = raw_q
+            stream_choices: list[str] = []
+            for s in (
+                cam.main_stream,
+                cam.sub_stream,
+                *cam.streams.values(),
+                f"{cam.camera_id}",
+                f"{cam.camera_id}_sub",
+            ):
+                if s and s not in stream_choices:
+                    stream_choices.append(s)
+            for s in go2rtc_streams:
+                if s.startswith(cam.camera_id) and s not in stream_choices:
+                    stream_choices.append(s)
+            cam_items.append(
+                {
+                    "camera_id": cam.camera_id,
+                    "name": cam.name,
+                    "enabled": cam.enabled,
+                    "default_quality": override_q,
+                    "effective_quality": cam.default_quality,
+                    "main_stream": cam.main_stream,
+                    "sub_stream": cam.sub_stream,
+                    "grid_policy": cam.grid_policy,
+                    "detect_enabled": cam.detect_enabled,
+                    "motion_enabled": cam.motion_enabled,
+                    "stream_choices": stream_choices,
+                    "is_ptz": cam.ptz.is_ptz,
+                    "auto_return_seconds": cam.ptz.auto_return_seconds,
+                    "home_preset": cam.ptz.home_preset or "",
+                    "presets": [p.to_dict() for p in cam.ptz.presets],
+                }
+            )
+        voice_help_cats: list[dict[str, Any]] = []
+        if self._help_catalog_fn is not None:
+            try:
+                help_payload = await self._help_catalog_fn()
+                raw_cats = help_payload.get("categories") if isinstance(help_payload, dict) else None
+                if isinstance(raw_cats, list):
+                    voice_help_cats = raw_cats
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("voice_help payload build failed: %s", err)
+
+        return {
+            "general": {
+                "area_id": aid,
+                "default_area": str(
+                    self.entry.options.get(CONF_CAMERAS_DEFAULT_AREA) or aid
+                ),
+                "grid_mode": self.grid_mode,
+                "grid_layout": self.grid_layout,
+                "grid_fps": self.grid_fps,
+                "max_live_streams": self.max_live_streams,
+                "live_hold_seconds": self.live_hold_seconds,
+                "live_rotation_seconds": self.live_rotation_seconds,
+                "fill_idle_slots": self.fill_idle_slots,
+                "sidebar_panel": self.sidebar_panel_enabled,
+                "fullscreen_quality": self.default_fullscreen_quality,
+                "hide_disabled": self.hide_disabled,
+                "voice_responses": self.voice_responses,
+                "ptz_step_seconds": self.ptz_step_seconds,
+                "mosaic_url": self.mosaic_url,
+            },
+            "areas": area_list,
+            "go2rtc_streams": go2rtc_streams,
+            "cameras": cam_items,
+            "voice_help": voice_help_cats,
+        }
+
+    async def async_update_settings(
+        self,
+        payload: dict[str, Any],
+        area_id: str,
+        *,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        old_sidebar = self.sidebar_panel_enabled
+        new_opts = merge_settings_into_options(
+            self.entry.options,
+            payload,
+            known_cameras=self._all_cameras or self._cameras,
+        )
+        self.hass.data.setdefault(DOMAIN, {})[DATA_SKIP_NEXT_RELOAD] = True
+        self.hass.config_entries.async_update_entry(self.entry, options=new_opts)
+        if self._panel_sync_fn is not None and old_sidebar != self.sidebar_panel_enabled:
+            await self._panel_sync_fn(self.sidebar_panel_enabled)
+        await self.async_refresh_cameras(force=True)
+
+        sid, aid = self.resolve_session_id(session_id, area_id)
+        for st in self._sessions.values():
+            if st.mode == "fullscreen" and st.active_camera:
+                cam = self.get_camera(st.active_camera)
+                if cam:
+                    st.quality = cam.default_quality
+            else:
+                st.quality = self.default_fullscreen_quality
+
+        self._broadcast_all_sessions(toast="Настройки сохранены", toast_session_id=sid)
+        return {
+            "ok": True,
+            "state": self.build_state_payload(aid, session_id=sid),
+            "settings": await self.async_get_settings_payload(aid),
+        }
+
+    async def async_get_scenarios(self) -> list[CameraIntentScenario]:
+        if not self.enabled:
+            return []
+        if not self._scenarios:
+            await self.async_refresh_cameras()
+            if not self._scenarios:
+                # Fallback from alias defaults so intents still match even if Frigate is booting
+                return build_camera_intent_scenarios([])
+        return self._scenarios
+
+    def get_camera(self, camera_id: str | None) -> CameraRecord | None:
+        if not camera_id:
+            return None
+        for cam in self._cameras:
+            if cam.camera_id == camera_id:
+                return cam
+        return None
+
+    def resolve_session_id(
+        self, session_id: str | None, area_id: str | None = None
+    ) -> tuple[str, str]:
+        aid = (area_id or "").strip() or self.default_area_id()
+        sid = normalize_session_id(session_id, area_id=aid)
+        return sid, aid
+
+    def get_session_state(
+        self, session_id: str | None, area_id: str | None = None
+    ) -> RoomViewerState:
+        raw_sid = (session_id or "").strip()
+        if raw_sid in self._sessions:
+            st = self._sessions[raw_sid]
+            if area_id and area_id.strip():
+                st.area_id = area_id.strip()
+            st.last_seen_mono = time.monotonic()
+            return st
+        sid, aid = self.resolve_session_id(session_id, area_id)
+        if sid not in self._sessions:
+            self._sessions[sid] = RoomViewerState(
+                area_id=aid,
+                quality=self.default_fullscreen_quality,
+                session_id=sid,
+                last_seen_mono=time.monotonic(),
+            )
+        else:
+            self._sessions[sid].area_id = aid
+            self._sessions[sid].last_seen_mono = time.monotonic()
+        return self._sessions[sid]
+
+    def get_room_state(self, area_id: str) -> RoomViewerState:
+        aid = area_id or self.default_area_id()
+        return self.get_session_state(f"tv:{aid}", aid)
+
+    def get_enriched_cameras(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for cam in self._cameras:
+            d = cam.to_dict()
+            st = self.hass.states.get(cam.entity_id)
+            d["ha_state"] = st.state if st else "unknown"
+
+            short = cam.camera_id[7:] if cam.camera_id.startswith("camera_") else cam.camera_id
+            person_st = (
+                self.hass.states.get(f"binary_sensor.{cam.camera_id}_person_occupancy")
+                or self.hass.states.get(f"binary_sensor.{short}_person_occupancy")
+            )
+            motion_st = (
+                self.hass.states.get(f"binary_sensor.{cam.camera_id}_motion")
+                or self.hass.states.get(f"binary_sensor.{short}_motion")
+            )
+            sig = self._activity_signals.get(cam.camera_id)
+            d["person_detected"] = bool(person_st and person_st.state == "on")
+            d["object_detected"] = bool(sig and sig.object_active)
+            d["motion_detected"] = bool(
+                (sig and sig.motion_active) or (motion_st and motion_st.state == "on")
+            )
+
+            plate: str | None = None
+            if cam.camera_id == "camera_street_pole":
+                plate_st = self.hass.states.get("sensor.street_pole_anpr_plate")
+                if plate_st and plate_st.state not in ("unknown", "unavailable", "", "—", "none"):
+                    plate = plate_st.state
+            d["last_plate"] = plate
+            out.append(d)
+        return out
+
+    def build_state_payload(
+        self, area_id: str, *, session_id: str | None = None
+    ) -> dict[str, Any]:
+        sid, aid = self.resolve_session_id(session_id, area_id)
+        state = self.get_session_state(sid, aid)
+        aid = state.area_id
+        areas = discover_room_media(self.hass)
+        area_list = [
+            {
+                "area_id": b.area_id,
+                "name": b.area_name,
+                "has_tv": bool(b.primary_tv),
+                "platform": b.primary_tv.platform if b.primary_tv else None,
+            }
+            for b in sorted(areas.values(), key=lambda x: x.area_name.casefold())
+            if b.primary_tv
+        ]
+        apk_local = self.find_local_apk_path() is not None
+        live_grid_cameras, live_reasons = self.get_live_selection(aid, session_id=sid)
+        self._last_live_by_session[sid] = (list(live_grid_cameras), dict(live_reasons))
+        hold_ret = (
+            self._hold_return_by_camera.get(state.active_camera, False)
+            if state.active_camera
+            else False
+        )
+        ret_dl = (
+            self._return_deadlines.get(state.active_camera)
+            if state.active_camera
+            else None
+        )
+        return {
+            "session_id": sid,
+            "is_tv_session": sid.startswith("tv:"),
+            "area_id": aid,
+            "area_name": areas[aid].area_name if aid in areas else aid,
+            "areas": area_list,
+            "state": state.to_dict(
+                now_mono=time.monotonic(),
+                hold_return=hold_ret,
+                return_deadline=ret_dl,
+            ),
+            "cameras": self.get_enriched_cameras(),
+            "grid_mode": self.grid_mode,
+            "grid_layout": self.grid_layout,
+            "grid_fps": self.grid_fps,
+            "max_live_streams": self.max_live_streams,
+            "live_hold_seconds": self.live_hold_seconds,
+            "live_rotation_seconds": self.live_rotation_seconds,
+            "fill_idle_slots": self.fill_idle_slots,
+            "live_grid_cameras": live_grid_cameras,
+            "live_reasons": live_reasons,
+            "default_fullscreen_quality": self.default_fullscreen_quality,
+            "mosaic_url": self.mosaic_url,
+            "frigate_error": self._last_error,
+            "app_apk_available": apk_local,
+            "app_download_url": "/api/alice_tv_control/app.apk",
+            "deep_link": build_deep_link(
+                self.app_uri,
+                ha_url=self.get_ha_lan_url(),
+                area_id=aid,
+                camera_id=state.active_camera,
+                mode=state.mode,
+                token=self.access_token or None,
+            ),
+        }
+
+    def _session_client_count(self, sid: str) -> int:
+        return len(self._subscribers.get(sid, ())) + len(
+            self._ws_clients_by_session.get(sid, ())
+        )
+
+    def subscribe(
+        self, area_id: str, *, session_id: str | None = None
+    ) -> asyncio.Queue[tuple[str, dict[str, Any]]]:
+        sid, aid = self.resolve_session_id(session_id, area_id)
+        q: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=32)
+        subs = self._subscribers.setdefault(sid, set())
+        subs.add(q)
+        state = self.get_session_state(sid, aid)
+        state.connected_clients = self._session_client_count(sid)
+        return q
+
+    def unsubscribe(
+        self,
+        area_id: str,
+        q: asyncio.Queue[tuple[str, dict[str, Any]]],
+        *,
+        session_id: str | None = None,
+    ) -> None:
+        sid, aid = self.resolve_session_id(session_id, area_id)
+        subs = self._subscribers.get(sid)
+        if subs:
+            subs.discard(q)
+            if not subs:
+                self._subscribers.pop(sid, None)
+        cnt = self._session_client_count(sid)
+        self.get_session_state(sid, aid).connected_clients = cnt
+        if cnt == 0:
+            self._last_live_by_session.pop(sid, None)
+        self._prune_idle_sessions()
+
+    def subscribe_ws(
+        self, area_id: str, *, session_id: str | None = None
+    ) -> _WsClient:
+        sid, aid = self.resolve_session_id(session_id, area_id)
+        client = _WsClient(session_id=sid, area_id=aid)
+        self._ws_clients_by_session.setdefault(sid, set()).add(client)
+        self._all_ws_clients.add(client)
+        self.get_session_state(sid, aid).connected_clients = self._session_client_count(sid)
+        return client
+
+    def unsubscribe_ws(self, client: _WsClient) -> None:
+        self._all_ws_clients.discard(client)
+        subs = self._ws_clients_by_session.get(client.session_id)
+        if subs:
+            subs.discard(client)
+            if not subs:
+                self._ws_clients_by_session.pop(client.session_id, None)
+        cnt = self._session_client_count(client.session_id)
+        self.get_session_state(client.session_id, client.area_id).connected_clients = cnt
+        if cnt == 0:
+            self._last_live_by_session.pop(client.session_id, None)
+        self._prune_idle_sessions()
+        self._ensure_or_stop_snapshot_hub()
+
+    def set_ws_snapshot_cameras(
+        self, client: _WsClient, camera_ids: Sequence[str]
+    ) -> None:
+        valid = {c.camera_id for c in self._all_cameras or self._cameras}
+        client.wanted_cameras = {
+            cid for cid in (str(x).strip() for x in camera_ids) if cid in valid
+        }
+        self._ensure_or_stop_snapshot_hub()
+
+    def _ensure_or_stop_snapshot_hub(self) -> None:
+        any_wanted = any(cl.wanted_cameras for cl in self._all_ws_clients)
+        if any_wanted:
+            if self._snapshot_hub_task is None or self._snapshot_hub_task.done():
+                self._snapshot_hub_task = self._create_bg_task(
+                    self._snapshot_hub_loop(), "alice_tv_control_snapshot_hub"
+                )
+        elif self._snapshot_hub_task:
+            self._snapshot_hub_task.cancel()
+            self._snapshot_hub_task = None
+
+    @staticmethod
+    def _enqueue_drop_oldest(q: asyncio.Queue[Any], item: Any) -> None:
+        try:
+            q.put_nowait(item)
+        except asyncio.QueueFull:
+            try:
+                q.get_nowait()
+                q.put_nowait(item)
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _snapshot_hub_loop(self) -> None:
+        """Shared Frigate snapshot fetcher feeding binary frames to all WS subscribers."""
+        session = async_get_clientsession(self.hass)
+        async def _fetch_one(cid: str) -> tuple[str, bytes] | None:
+            url = f"{self.frigate_url}/api/{cid}/latest.jpg?h=280&quality=55"
+            try:
+                async with session.get(
+                    url, timeout=aiohttp.ClientTimeout(total=4)
+                ) as resp:
+                    if resp.status != 200:
+                        return None
+                    data = await resp.read()
+                    if len(data) < 4 or data[:2] != b"\xff\xd8":
+                        return None
+                    return cid, data
+            except Exception:  # noqa: BLE001
+                return None
+
+        try:
+            while self._all_ws_clients:
+                t0 = time.monotonic()
+                valid = {c.camera_id for c in self._cameras}
+                needed = sorted(
+                    {
+                        cid
+                        for cl in list(self._all_ws_clients)
+                        for cid in cl.wanted_cameras
+                        if cid in valid
+                    }
+                )
+                if not needed:
+                    break
+                for cid in needed:
+                    if not self._all_ws_clients:
+                        break
+                    item = await _fetch_one(cid)
+                    if item:
+                        _cid, jpg = item
+                        packet = encode_snapshot_frame(cid, jpg)
+                        for cl in list(self._all_ws_clients):
+                            if cid in cl.wanted_cameras:
+                                self._enqueue_drop_oldest(cl.frame_q, packet)
+                    await asyncio.sleep(0.03)
+                interval = 1.0 / max(0.5, min(5.0, self.grid_fps))
+                elapsed = time.monotonic() - t0
+                await asyncio.sleep(max(0.05, interval - elapsed))
+        except asyncio.CancelledError:
+            return
+        finally:
+            if self._snapshot_hub_task is asyncio.current_task():
+                self._snapshot_hub_task = None
+
+    async def async_fetch_mosaic_layout(
+        self,
+        *,
+        layout: str | None = None,
+        page: int = 1,
+        keepalive: bool = True,
+    ) -> dict[str, Any] | None:
+        """Fetch live cell geometry, pagination, and composer state from mosaic proxy."""
+        eff_layout = normalize_grid_layout(layout or self.grid_layout)
+        eff_page = max(1, int(page))
+        qs = f"?layout={eff_layout}&page={eff_page}&keepalive={'1' if keepalive else '0'}"
+        url = f"{self.mosaic_url}/api/layout{qs}"
+        session = async_get_clientsession(self.hass)
+        try:
+            async with session.get(url, timeout=aiohttp.ClientTimeout(total=4)) as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+                return data if isinstance(data, dict) else None
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug("mosaic /api/layout fetch failed: %s", err)
+            return None
+
+    async def async_proxy_webrtc_offer(
+        self, stream: str, raw_body: bytes, content_type: str = "application/sdp"
+    ) -> tuple[int, str, bytes]:
+        """Proxy WebRTC SDP exchange to go2rtc (or GPU mosaic) enforcing ICE-TCP when available."""
+        is_mosaic = stream == "mosaic_grid" or stream.startswith("mosaic_")
+        upstream = (
+            f"{self.mosaic_url}/api/webrtc/{stream}"
+            if is_mosaic
+            else f"{self.go2rtc_url}/api/webrtc?src={stream}"
+        )
+        forward_body = (
+            _strip_udp_candidates(raw_body.decode("utf-8", errors="replace")).encode("utf-8")
+            if "sdp" in content_type.lower()
+            else raw_body
+        )
+        timeout = aiohttp.ClientTimeout(total=12 if is_mosaic else 8)
+        session = async_get_clientsession(self.hass)
+        async with session.post(
+            upstream,
+            data=forward_body,
+            headers={"Content-Type": content_type},
+            timeout=timeout,
+        ) as resp:
+            resp_body = await resp.read()
+            resp_ctype = (
+                resp.headers.get("Content-Type", "application/sdp")
+                .split(";")[0]
+                .strip()
+            )
+            if resp.status in (200, 201) and "sdp" in resp_ctype.lower():
+                resp_body = _prefer_tcp_candidates(
+                    resp_body.decode("utf-8", errors="replace")
+                ).encode("utf-8")
+            return resp.status, resp_ctype, resp_body
+
+    def broadcast(
+        self, session_id: str, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        for q in list(self._subscribers.get(session_id) or ()):
+            self._enqueue_drop_oldest(q, (event_type, payload))
+        ws_msg = {"type": event_type, "payload": payload}
+        for cl in list(self._ws_clients_by_session.get(session_id) or ()):
+            self._enqueue_drop_oldest(cl.ctrl_q, ws_msg)
+
+    def _broadcast_state(self, session_id: str, toast: str | None = None) -> None:
+        st = self.get_session_state(session_id)
+        payload = self.build_state_payload(st.area_id, session_id=st.session_id)
+        if toast:
+            payload["toast"] = toast
+        self.broadcast(st.session_id, "state", payload)
+
+    def _broadcast_all_sessions(
+        self, *, toast: str | None = None, toast_session_id: str | None = None
+    ) -> None:
+        for sid in self._active_session_ids():
+            self._broadcast_state(
+                sid,
+                toast=toast if (toast and (toast_session_id is None or sid == toast_session_id)) else None,
+            )
+
+    def _broadcast_camera_ptz(
+        self, camera_id: str, *, toast: str | None = None
+    ) -> None:
+        for sid in self._active_session_ids():
+            st = self._sessions.get(sid)
+            if st and (st.active_camera == camera_id or st.mode == "grid"):
+                self._broadcast_state(
+                    sid,
+                    toast=toast if st.active_camera == camera_id else None,
+                )
+
+    async def _async_call_ptz(
+        self, cam: CameraRecord, action: str, argument: str | None = None
+    ) -> None:
+        if action == "preset" and argument and argument.casefold() in DANGEROUS_ASECAM_PRESETS:
+            raise ValueError(f"Blocked dangerous PTZ preset: {argument}")
+        data: dict[str, Any] = {"action": action}
+        if argument:
+            data["argument"] = argument
+        await self.hass.services.async_call(
+            "frigate",
+            "ptz",
+            target={"entity_id": cam.entity_id},
+            service_data=data,
+            blocking=True,
+        )
+
+    def _cancel_ptz_stop(self, camera_id: str) -> None:
+        task = self._ptz_stop_tasks.pop(camera_id, None)
+        if task:
+            task.cancel()
+
+    def _schedule_ptz_stop(self, cam: CameraRecord, delay: float) -> None:
+        self._cancel_ptz_stop(cam.camera_id)
+
+        async def _runner() -> None:
+            try:
+                await asyncio.sleep(delay)
+                await self._async_call_ptz(cam, "stop")
+            except asyncio.CancelledError:
+                return
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("PTZ auto-stop %s failed: %s", cam.camera_id, err)
+
+        self._ptz_stop_tasks[cam.camera_id] = self.hass.async_create_task(_runner())
+
+    def _cancel_auto_return(self, camera_id: str) -> None:
+        task = self._auto_return_tasks.pop(camera_id, None)
+        if task:
+            task.cancel()
+        self._return_deadlines.pop(camera_id, None)
+
+    def _schedule_auto_return(self, cam: CameraRecord) -> None:
+        self._cancel_auto_return(cam.camera_id)
+        timeout = cam.ptz.auto_return_seconds
+        if timeout <= 0 or not cam.ptz.home_preset or self._hold_return_by_camera.get(cam.camera_id):
+            return
+
+        self._return_deadlines[cam.camera_id] = time.monotonic() + timeout
+
+        async def _runner() -> None:
+            try:
+                await asyncio.sleep(timeout)
+                if self._hold_return_by_camera.get(cam.camera_id):
+                    return
+                if cam.ptz.pre_return_preset:
+                    await self._async_call_ptz(cam, "preset", cam.ptz.pre_return_preset)
+                    await asyncio.sleep(1.0)
+                if cam.ptz.home_preset:
+                    await self._async_call_ptz(cam, "preset", cam.ptz.home_preset)
+                self._return_deadlines.pop(cam.camera_id, None)
+                self._auto_return_tasks.pop(cam.camera_id, None)
+                self._broadcast_camera_ptz(cam.camera_id, toast=f"{cam.name}: автовозврат домой")
+            except asyncio.CancelledError:
+                return
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning("PTZ auto-return %s failed: %s", cam.camera_id, err)
+                self._return_deadlines.pop(cam.camera_id, None)
+
+        self._auto_return_tasks[cam.camera_id] = self.hass.async_create_task(_runner())
+
+    def _resolve_preset(self, cam: CameraRecord, argument: str | None) -> PtzPresetSpec | None:
+        if not argument:
+            return None
+        arg = argument.strip()
+        for spec in cam.ptz.presets:
+            if spec.id == arg or spec.role == arg:
+                return spec
+        if arg.isdigit():
+            idx = int(arg) - 1
+            if 0 <= idx < len(cam.ptz.presets):
+                return cam.ptz.presets[idx]
+        return None
+
+    async def async_dismiss_tv_viewer(self, area_id: str | None) -> bool:
+        """Dismiss the TV cameras kiosk in `area_id` if a TV client is connected."""
+        if not self.enabled:
+            return False
+        aid = (area_id or "").strip() or self.default_area_id()
+        tv_sid = f"tv:{aid}"
+        if self._session_client_count(tv_sid) <= 0:
+            return False
+        state = self.get_session_state(tv_sid, aid)
+        state.mode = "grid"
+        state.ptz_mode = False
+        self.broadcast(tv_sid, "close", {"area_id": aid, "session_id": tv_sid})
+        return True
+
+    async def _async_launch_tv_app(
+        self, area_id: str, *, camera_id: str | None = None, mode: str | None = None
+    ) -> None:
+        areas = discover_room_media(self.hass)
+        target = resolve_target_tv(
+            speaker_entity_id=None,
+            speaker_area_id=area_id,
+            discovered_by_area={aid: b.primary_tv for aid, b in areas.items() if b.primary_tv},
+            manual_bindings=self._manual_bindings_fn(self.hass, self.entry),
+            auto_bind_by_area=bool(self.entry.options.get(CONF_AUTO_BIND_BY_AREA, True)),
+            fallback_area_id=self.entry.options.get(CONF_FALLBACK_AREA_ID),
+        )
+        if not target:
+            _LOGGER.debug("No TargetTV found in area %s for camera viewer launch", area_id)
+            return
+
+        await self._wake_fn(self.hass, self.entry, target, CMD_POWER_ON)
+        deep_link = build_deep_link(
+            self.app_uri,
+            ha_url=self.get_ha_lan_url(),
+            area_id=area_id,
+            camera_id=camera_id,
+            mode=mode,
+            token=self.access_token or None,
+        )
+        if target.platform == PLATFORM_ANDROID_TV and target.remote_entity_id:
+            await self.hass.services.async_call(
+                "remote",
+                "turn_on",
+                target={"entity_id": target.remote_entity_id},
+                service_data={"activity": deep_link},
+                blocking=False,
+            )
+
+    async def async_execute_action(
+        self,
+        *,
+        action: str,
+        area_id: str | None = None,
+        session_id: str | None = None,
+        camera_id: str | None = None,
+        argument: str | None = None,
+        speaker_entity_id: str | None = None,
+        from_voice: bool = False,
+        timed_ptz: bool = False,
+    ) -> dict[str, Any]:
+        """Execute a camera viewer or PTZ command for a device session (or room TV if voiced)."""
+        if not self._cameras:
+            await self.async_refresh_cameras()
+
+        aid = (area_id or "").strip() or self.default_area_id()
+        if from_voice:
+            sid = f"tv:{aid}"
+        else:
+            sid, aid = self.resolve_session_id(session_id, aid)
+        state = self.get_session_state(sid, aid)
+        toast: str | None = None
+        reply_msg: str | None = None
+
+        if action == CAM_ACT_FOCUS_CAMERA:
+            if camera_id and self.get_camera(camera_id):
+                self._focused_camera_by_session[sid] = camera_id
+                if self.grid_mode == GRID_MODE_ADAPTIVE:
+                    self._broadcast_if_selection_changed()
+            return {"ok": True, "state": self.build_state_payload(aid, session_id=sid)}
+
+        if action == CAM_ACT_REFRESH:
+            await self.async_refresh_cameras(force=True)
+            self._broadcast_all_sessions()
+            return {"ok": True, "state": self.build_state_payload(aid, session_id=sid)}
+
+        if action == CAM_ACT_CAST_TO_TV:
+            tv_sid = f"tv:{aid}"
+            tv_state = self.get_session_state(tv_sid, aid)
+            areas = discover_room_media(self.hass)
+            area_label = areas[aid].area_name if aid in areas else aid
+            target_cam = (
+                None
+                if argument == "grid"
+                else self.get_camera(camera_id or state.active_camera)
+            )
+            if target_cam is None:
+                tv_state.mode = "grid"
+                tv_state.ptz_mode = False
+                self._broadcast_state(tv_sid, toast=f"Сетка камер ({area_label})")
+                await self._async_launch_tv_app(aid, mode="grid")
+                toast = f"Сетка отправлена на ТВ ({area_label})"
+            else:
+                tv_state.mode = "fullscreen"
+                tv_state.active_camera = target_cam.camera_id
+                tv_state.quality = target_cam.default_quality
+                tv_state.ptz_mode = False
+                self._focused_camera_by_session[tv_sid] = target_cam.camera_id
+                self._broadcast_state(tv_sid, toast=target_cam.name)
+                await self._async_launch_tv_app(
+                    aid, camera_id=target_cam.camera_id, mode="fullscreen"
+                )
+                toast = f"{target_cam.name} → ТВ ({area_label})"
+            return {
+                "ok": True,
+                "toast": toast,
+                "state": self.build_state_payload(aid, session_id=sid),
+            }
+
+        if action == CAM_ACT_SHOW_GRID:
+            state.mode = "grid"
+            state.ptz_mode = False
+            self._broadcast_state(sid)
+            if from_voice:
+                await self._async_launch_tv_app(aid, mode="grid")
+                reply_msg = format_camera_voice_reply(CAM_ACT_SHOW_GRID)
+
+        elif action == CAM_ACT_CLOSE:
+            state.mode = "grid"
+            state.ptz_mode = False
+            self.broadcast(sid, "close", {"area_id": aid, "session_id": sid})
+            reply_msg = format_camera_voice_reply(CAM_ACT_CLOSE)
+
+        elif action in (CAM_ACT_SELECT_CAMERA, CAM_ACT_NEXT, CAM_ACT_PREV):
+            if not self._cameras:
+                reply_msg = format_camera_voice_reply(
+                    action, error="Список камер Frigate пуст"
+                )
+            else:
+                target_cam: CameraRecord | None = None
+                if action == CAM_ACT_SELECT_CAMERA:
+                    target_cam = self.get_camera(camera_id)
+                else:
+                    step = 1 if action == CAM_ACT_NEXT else -1
+                    cur_idx = next(
+                        (
+                            i
+                            for i, c in enumerate(self._cameras)
+                            if c.camera_id == state.active_camera
+                        ),
+                        -1 if step > 0 else 0,
+                    )
+                    target_cam = self._cameras[(cur_idx + step) % len(self._cameras)]
+
+                if target_cam is None:
+                    reply_msg = format_camera_voice_reply(action, error="Камера не найдена")
+                else:
+                    state.mode = "fullscreen"
+                    state.active_camera = target_cam.camera_id
+                    self._focused_camera_by_session[sid] = target_cam.camera_id
+                    state.quality = target_cam.default_quality
+                    state.ptz_mode = False
+                    toast = target_cam.name
+                    self._broadcast_state(sid, toast=toast)
+                    if from_voice:
+                        await self._async_launch_tv_app(
+                            aid, camera_id=target_cam.camera_id, mode="fullscreen"
+                        )
+                    reply_msg = format_camera_voice_reply(
+                        action, camera_name=target_cam.name
+                    )
+
+        elif action == CAM_ACT_QUALITY:
+            state.quality = "main" if (argument == "main" or (argument != "sub" and state.quality == "sub")) else "sub"
+            self._broadcast_state(
+                sid,
+                toast=f"Качество: {'Высокое' if state.quality == 'main' else 'Низкое'}",
+            )
+
+        elif action == CAM_ACT_PTZ_HOLD_TOGGLE:
+            cam = self.get_camera(camera_id or state.active_camera)
+            if cam is None:
+                reply_msg = format_camera_voice_reply(
+                    action, error="Сначала выберите камеру"
+                )
+            else:
+                new_hold = not self._hold_return_by_camera.get(cam.camera_id, False)
+                self._hold_return_by_camera[cam.camera_id] = new_hold
+                if new_hold:
+                    self._cancel_auto_return(cam.camera_id)
+                    toast = "Автовозврат приостановлен"
+                else:
+                    if cam.ptz.auto_return_seconds > 0:
+                        self._schedule_auto_return(cam)
+                    toast = "Автовозврат включён"
+                self._broadcast_camera_ptz(cam.camera_id, toast=toast)
+
+        elif action in (
+            CAM_ACT_PTZ_MOVE,
+            CAM_ACT_PTZ_STOP,
+            CAM_ACT_PTZ_ZOOM,
+            CAM_ACT_PTZ_PRESET,
+            CAM_ACT_PTZ_HOME,
+            CAM_ACT_PTZ_TRACK_ON,
+            CAM_ACT_PTZ_TRACK_OFF,
+        ):
+            cam = self.get_camera(camera_id or state.active_camera)
+            if cam is None:
+                reply_msg = format_camera_voice_reply(
+                    action, error="Сначала выберите камеру"
+                )
+            elif not cam.ptz.is_ptz:
+                reply_msg = format_camera_voice_reply(
+                    action, error="Эта камера не поворотная"
+                )
+            elif action == CAM_ACT_PTZ_STOP:
+                self._cancel_ptz_stop(cam.camera_id)
+                await self._async_call_ptz(cam, "stop")
+            elif action == CAM_ACT_PTZ_MOVE:
+                if not cam.ptz.has_pt:
+                    reply_msg = format_camera_voice_reply(
+                        action, error="Эта камера не поддерживает поворот"
+                    )
+                else:
+                    direction = (argument or "left").strip().lower()
+                    if direction not in ("left", "right", "up", "down"):
+                        return {"ok": False, "error": "invalid direction"}
+                    await self._async_call_ptz(cam, "move", direction)
+                    stop_delay = (
+                        self.ptz_step_seconds
+                        if (timed_ptz or from_voice)
+                        else PTZ_MANUAL_WATCHDOG_SECONDS
+                    )
+                    self._schedule_ptz_stop(cam, stop_delay)
+                    self._schedule_auto_return(cam)
+                    self._broadcast_camera_ptz(cam.camera_id)
+                    reply_msg = format_camera_voice_reply(action, argument=direction)
+            elif action == CAM_ACT_PTZ_ZOOM:
+                if not cam.ptz.has_zoom:
+                    reply_msg = format_camera_voice_reply(
+                        action, error="Эта камера не поддерживает зум"
+                    )
+                else:
+                    zdir = "in" if argument == "in" else "out"
+                    await self._async_call_ptz(cam, "zoom", zdir)
+                    stop_delay = (
+                        self.ptz_step_seconds
+                        if (timed_ptz or from_voice)
+                        else PTZ_MANUAL_WATCHDOG_SECONDS
+                    )
+                    self._schedule_ptz_stop(cam, stop_delay)
+                    self._schedule_auto_return(cam)
+                    self._broadcast_camera_ptz(cam.camera_id)
+                    reply_msg = format_camera_voice_reply(action, argument=zdir)
+            elif action == CAM_ACT_PTZ_HOME:
+                if not cam.ptz.home_preset:
+                    reply_msg = format_camera_voice_reply(
+                        action, error="Домашний пресет не настроен"
+                    )
+                else:
+                    self._cancel_auto_return(cam.camera_id)
+                    if cam.ptz.pre_return_preset:
+                        await self._async_call_ptz(cam, "preset", cam.ptz.pre_return_preset)
+                        await asyncio.sleep(0.8)
+                    await self._async_call_ptz(cam, "preset", cam.ptz.home_preset)
+                    self._broadcast_camera_ptz(cam.camera_id, toast=f"{cam.name}: дом")
+                    reply_msg = format_camera_voice_reply(action)
+            elif action in (CAM_ACT_PTZ_TRACK_ON, CAM_ACT_PTZ_TRACK_OFF):
+                pid = (
+                    cam.ptz.track_on_preset
+                    if action == CAM_ACT_PTZ_TRACK_ON
+                    else cam.ptz.track_off_preset
+                )
+                if not pid:
+                    reply_msg = format_camera_voice_reply(
+                        action, error="Слежение не поддерживается для этой камеры"
+                    )
+                else:
+                    await self._async_call_ptz(cam, "preset", pid)
+                    if action == CAM_ACT_PTZ_TRACK_ON:
+                        self._schedule_auto_return(cam)
+                    self._broadcast_camera_ptz(
+                        cam.camera_id,
+                        toast="Слежение включено"
+                        if action == CAM_ACT_PTZ_TRACK_ON
+                        else "Слежение выключено",
+                    )
+                    reply_msg = format_camera_voice_reply(action)
+            elif action == CAM_ACT_PTZ_PRESET:
+                spec = self._resolve_preset(cam, argument)
+                if not spec:
+                    reply_msg = format_camera_voice_reply(
+                        action, error="Такой пресет не найден"
+                    )
+                else:
+                    if spec.script and self.hass.services.has_service(
+                        "script", spec.script.replace("script.", "", 1)
+                    ):
+                        await self.hass.services.async_call(
+                            "script",
+                            spec.script.replace("script.", "", 1),
+                            blocking=True,
+                        )
+                    else:
+                        await self._async_call_ptz(cam, "preset", spec.id)
+
+                    if spec.role == "home":
+                        self._cancel_auto_return(cam.camera_id)
+                    else:
+                        self._schedule_auto_return(cam)
+                    self._broadcast_camera_ptz(cam.camera_id, toast=f"{cam.name}: {spec.label}")
+                    reply_msg = format_camera_voice_reply(
+                        action, preset_name=spec.label
+                    )
+
+        if from_voice and self.voice_responses and speaker_entity_id and reply_msg:
+            self.hass.async_create_task(
+                self._announce_fn(self.hass, speaker_entity_id, reply_msg)
+            )
+
+        return {"ok": True, "reply": reply_msg, "state": self.build_state_payload(aid, session_id=sid)}

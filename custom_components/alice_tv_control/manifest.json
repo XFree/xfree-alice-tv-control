@@ -1,21 +1,26 @@
 {
   "domain": "alice_tv_control",
   "name": "Alice TV Control",
-  "codeowners": [
-    "@blue-home"
-  ],
-  "config_flow": true,
-  "dependencies": [],
   "after_dependencies": [
     "yandex_station_intents",
     "androidtv_remote",
     "webostv",
-    "music_assistant"
+    "music_assistant",
+    "frigate",
+    "frontend"
   ],
-  "documentation": "http://192.168.31.40:3000/blue-home/alice-tv-control",
+  "codeowners": [
+    "@XFree",
+    "@blue-home"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http"
+  ],
+  "documentation": "https://github.com/XFree/alice-tv-control",
   "integration_type": "service",
   "iot_class": "local_push",
-  "issue_tracker": "http://192.168.31.40:3000/blue-home/alice-tv-control/issues",
+  "issue_tracker": "https://github.com/XFree/alice-tv-control/issues",
   "requirements": [],
-  "version": "0.5.5"
+  "version": "0.7.0"
 }

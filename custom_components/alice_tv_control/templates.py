@@ -14,6 +14,10 @@ from itertools import product
 from .const import (
     CMD_APP_KINOPOISK,
     CMD_APP_YOUTUBE,
+    CMD_HELP_ALL,
+    CMD_HELP_CAMERAS,
+    CMD_HELP_MUSIC,
+    CMD_HELP_TV,
     CMD_MUTE,
     CMD_MY_WAVE,
     CMD_NEXT_TRACK,
@@ -207,6 +211,42 @@ COMMAND_TEMPLATES: dict[str, CommandTemplate] = {
         patterns=("{verb} {acc}",),
         slots={"verb": ("Выключи", "Отключи")},
         static_extras=("Выключи телевизор в комнате",),
+    ),
+    CMD_HELP_ALL: CommandTemplate(
+        primary="Какие команды есть",
+        patterns=(),
+        static_extras=(
+            "Какие голосовые команды есть",
+            "Справка по командам",
+            "Напомни команды",
+        ),
+    ),
+    CMD_HELP_MUSIC: CommandTemplate(
+        primary="Какие команды управления музыкой есть",
+        patterns=(),
+        static_extras=(
+            "Какие команды для музыки",
+            "Команды музыки",
+            "Как управлять музыкой",
+        ),
+    ),
+    CMD_HELP_CAMERAS: CommandTemplate(
+        primary="Какие команды управления камерами есть",
+        patterns=(),
+        static_extras=(
+            "Какие команды для камер",
+            "Команды камер",
+            "Как управлять камерами",
+        ),
+    ),
+    CMD_HELP_TV: CommandTemplate(
+        primary="Какие команды управления телевизором есть",
+        patterns=(),
+        static_extras=(
+            "Какие команды для телевизора",
+            "Команды телевизора",
+            "Как управлять телевизором",
+        ),
     ),
 }
 

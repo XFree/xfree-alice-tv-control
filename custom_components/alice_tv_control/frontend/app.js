@@ -1,0 +1,393 @@
+import {
+  CameraApiClient,
+  CameraWsTransport,
+  normalizeGridLayout,
+  normalizeGridMode,
+  resolveDeviceSessionId,
+} from "./core/api.js";
+import { BaseLightElement, defineElement } from "./core/wc.js";
+import { el } from "./ui/primitives.js";
+import { createHeaderBar, formatGridModeBadge } from "./ui/header-bar.js";
+import "./components/camera-grid.js";
+import "./components/camera-fullscreen.js";
+import "./components/camera-settings.js";
+import "./components/install-prompt.js";
+
+const KEY_DOWN_MAP = {
+  ArrowLeft: "ArrowLeft",
+  ArrowRight: "ArrowRight",
+  ArrowUp: "ArrowUp",
+  ArrowDown: "ArrowDown",
+  Enter: "Enter",
+  " ": "Enter",
+  Escape: "Back",
+  Backspace: "Back",
+  BrowserBack: "Back",
+  PageUp: "ChannelUp",
+  PageDown: "ChannelDown",
+  ContextMenu: "Menu",
+  F2: "Menu",
+};
+
+export class AliceCameraApp extends BaseLightElement {
+  constructor() {
+    super();
+    this._boot = window.__ALICE_CAM_BOOTSTRAP__ || {};
+    let inIframe = false;
+    try {
+      inIframe = window.self !== window.top;
+    } catch (_) {
+      inIframe = true;
+    }
+    this._isPanel = Boolean(this._boot.isPanel) || inIframe;
+    this._isNative =
+      Boolean(window.AliceTvCamerasApp) || /AliceTvCamerasApp/i.test(navigator.userAgent);
+
+    const s0 = this._boot.state || {};
+    this._area = this._boot.area || s0.area_id || "gostinaia";
+    this._sessionId = resolveDeviceSessionId({
+      isNative: this._isNative,
+      area: this._area,
+      explicitSession: this._boot.sessionId || "",
+    });
+    this._isTvSession = this._sessionId.startsWith("tv:");
+    this._ws = null;
+    this._api = new CameraApiClient(this._boot.token || "", this._sessionId, null);
+    this._frigateError = s0.frigate_error ? String(s0.frigate_error) : "";
+    this._state = s0.state || {
+      mode: "grid",
+      active_camera: null,
+      quality: "main",
+      ptz_mode: false,
+      hold_return: false,
+      auto_return_remaining: null,
+    };
+    this._cameras = s0.cameras || [];
+    this._gridMode = normalizeGridMode(s0.grid_mode || "mosaic");
+    this._gridLayout = normalizeGridLayout(s0.grid_layout || "auto");
+    this._page = 1;
+    this._totalPages = 1;
+    this._gridModeOverride = this._boot.gridModeOverride
+      ? normalizeGridMode(this._boot.gridModeOverride)
+      : null;
+    this._mosaicStatus = null;
+    this._focusZone = "grid";
+    this._deepLinkUrl = s0.deep_link || "alicecam://open";
+    this._apkUrl = this._api.url(s0.app_download_url || "/api/alice_tv_control/app.apk");
+    this._toastTimer = null;
+    this._built = false;
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    document.documentElement.dataset.surface = this._isPanel ? "panel" : "tv";
+    this._ensureDom();
+    this._bindGlobalEvents();
+    this.applyServerPayload(this._boot.state);
+
+    if (this._boot.initialCamera) {
+      this._postAction("select_camera", { camera_id: this._boot.initialCamera });
+    } else if (this._boot.initialMode === "grid") {
+      this._postAction("show_grid");
+    }
+    if (!this._isNative && !this._isPanel) {
+      this._installPrompt.open();
+    }
+    this._ws.connect(this._area, this._sessionId);
+  }
+
+  disconnectedCallback() {
+    if (this._ws) this._ws.close();
+    super.disconnectedCallback();
+  }
+
+  _ensureDom() {
+    if (this._built) return;
+    this._built = true;
+    this.className = "app-root";
+
+    this._header = createHeaderBar({
+      isTvSession: this._isTvSession,
+      onCastGrid: () => this._postAction("cast_to_tv", { argument: "grid" }),
+      onOpenInstall: () => this._installPrompt.open(),
+      onOpenSettings: () => this._openSettings(),
+      onRefresh: () => this._postAction("refresh"),
+      onPrevPage: () => this._stepPage(-1),
+      onNextPage: () => this._stepPage(1),
+    });
+
+    this._gridEl = el("alice-camera-grid", { id: "grid-view" });
+    this._fsEl = el("alice-camera-fullscreen", { id: "fullscreen-view" });
+    this._settingsEl = el("alice-camera-settings", { id: "settings-view" });
+    this._installPrompt = el("alice-install-prompt", { id: "install-prompt" });
+    this._toastEl = el("div", { id: "toast", class: "toast hidden" });
+
+    this._gridEl.configure({
+      urlBuilder: (p) => this._api.url(p),
+      sendWebRtcOffer: (stream, sdp) => this._api.sendWebRtcOffer(stream, sdp),
+      fetchMosaicLayout: (layout, page) => this._api.fetchMosaicLayout(layout, page),
+      onSnapshotCamerasChange: (cams) => this._ws && this._ws.setSnapshotCameras(cams),
+      onSelectCamera: (cameraId) => this._postAction("select_camera", { camera_id: cameraId }),
+      onOpenSettings: () => this._openSettings(),
+      onFocusHeader: () => this._setFocusZone("header"),
+      onPageStep: (delta) => this._stepPage(delta),
+      onPaginationChange: ({ page, totalPages }) => {
+        this._page = Math.max(1, Number(page) || 1);
+        this._totalPages = Math.max(1, Number(totalPages) || 1);
+        this._header.setPagination({ page: this._page, totalPages: this._totalPages });
+      },
+      onMosaicStatus: (st) => {
+        this._mosaicStatus = st;
+        this._updateModeLabel();
+      },
+      onExitApp: () => this._exitApp(),
+    });
+
+    this._fsEl.configure({
+      urlBuilder: (p) => this._api.url(p),
+      sendWebRtcOffer: (stream, sdp) => this._api.sendWebRtcOffer(stream, sdp),
+      onAction: (action, extra) => this._postAction(action, extra),
+    });
+
+    this._settingsEl.configure({
+      fetchSettings: () => this._api.fetchSettings(this._area),
+      saveSettings: async (payload, targetArea) => {
+        const res = await this._api.saveSettings(payload);
+        if (!res) return null;
+        if (targetArea && targetArea !== this._area) {
+          this._switchArea(targetArea);
+        }
+        return res;
+      },
+      onApplied: (res) => (res && res.state ? this.applyServerPayload(res.state) : this._syncViews()),
+      syncIntents: () => this._api.syncIntents(),
+      refreshCameras: () => this._postAction("refresh"),
+      getArea: () => this._area,
+      isNative: () => this._isNative,
+      onOpenInstall: () => this._installPrompt.open(),
+      onClosed: () => this._syncViews(),
+      onToast: (msg) => this.showToast(msg),
+    });
+
+    this._installPrompt.configure({
+      apkUrl: this._apkUrl,
+      deepLinkUrl: this._deepLinkUrl,
+      onClosed: () => {
+        if (!this._isPanel) this._header.btnHeaderInstall.classList.remove("hidden");
+      },
+    });
+
+    this._ws = new CameraWsTransport({
+      token: this._boot.token || "",
+      onOpen: () => this._header.sseDot.classList.add("online"),
+      onError: () => this._header.sseDot.classList.remove("online"),
+      onState: (payload) => this.applyServerPayload(payload),
+      onFrame: (cameraId, jpegBytes) => this._gridEl.handleSnapshotFrame(cameraId, jpegBytes),
+      onClose: () => this._exitApp(true),
+    });
+    this._api.ws = this._ws;
+
+    this.append(
+      this._header.root,
+      this._gridEl,
+      this._fsEl,
+      this._settingsEl,
+      this._installPrompt,
+      this._toastEl
+    );
+    this._tickClock();
+    this.addTimer(setInterval(() => this._tickClock(), 1000));
+  }
+
+  _switchArea(nextArea) {
+    this._area = nextArea;
+    if (this._isNative) {
+      this._sessionId = `tv:${this._area}`;
+      this._isTvSession = true;
+      this._api.setSessionId(this._sessionId);
+    }
+    this._ws.connect(this._area, this._sessionId);
+  }
+
+  _exitApp(fromWsClose = false) {
+    if (this._isNative && window.AliceTvCamerasApp && window.AliceTvCamerasApp.closeApp) {
+      this._gridEl.teardown();
+      this._fsEl.teardown();
+      window.AliceTvCamerasApp.closeApp();
+      return;
+    }
+    if (fromWsClose) this._postAction("show_grid");
+    else this.showToast("Для выхода закройте вкладку");
+  }
+
+  _bindGlobalEvents() {
+    window.__onTvKey = (key, action) => this._handleTvKey(key, action, false);
+    window.__onDeepLink = (params) => {
+      if (!params) return;
+      if (params.area && params.area !== this._area) this._switchArea(params.area);
+      if (params.camera) this._postAction("select_camera", { camera_id: params.camera });
+      else if (params.mode === "grid") this._postAction("show_grid");
+    };
+
+    this.listen(window, "keydown", (ev) => {
+      if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      const tag = ev.target && ev.target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const mapped = KEY_DOWN_MAP[ev.key] || ev.key;
+      if (
+        mapped.startsWith("Arrow") ||
+        mapped === "Enter" ||
+        mapped === "Back" ||
+        mapped === "ChannelUp" ||
+        mapped === "ChannelDown"
+      ) {
+        ev.preventDefault();
+      }
+      this._handleTvKey(mapped, "down", ev.repeat);
+    });
+
+    this.listen(window, "keyup", (ev) => {
+      const keyMap = { PageUp: "ChannelUp", PageDown: "ChannelDown" };
+      this._handleTvKey(keyMap[ev.key] || ev.key, "up", false);
+    });
+
+    this.listen(document, "visibilitychange", () => {
+      if (document.hidden) {
+        this._gridEl.teardown();
+        this._fsEl.teardown();
+      } else {
+        this._syncViews();
+      }
+    });
+  }
+
+  _tickClock() {
+    this._header.clockEl.textContent = new Date().toLocaleTimeString("ru-RU", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    if (this._fsEl) this._fsEl.tickCountdown();
+  }
+
+  showToast(msg, ms = 2600) {
+    if (!msg) return;
+    this._toastEl.textContent = msg;
+    this._toastEl.classList.remove("hidden");
+    clearTimeout(this._toastTimer);
+    this._toastTimer = this.addTimer(
+      setTimeout(() => this._toastEl.classList.add("hidden"), ms)
+    );
+  }
+
+  async _postAction(action, extra = {}) {
+    const data = await this._api.postAction(this._area, action, extra);
+    if (data && data.toast) this.showToast(data.toast);
+    if (data && data.state) this.applyServerPayload(data.state);
+    return data;
+  }
+
+  _effectiveGridMode() {
+    return this._gridModeOverride || this._gridMode;
+  }
+
+  _stepPage(delta) {
+    if (this._totalPages <= 1) return;
+    const total = this._totalPages;
+    this._page = ((this._page - 1 + delta + total) % total) + 1;
+    this._header.setPagination({ page: this._page, totalPages: total });
+    this._syncViews();
+  }
+
+  _setFocusZone(zone) {
+    this._focusZone = zone === "header" ? "header" : "grid";
+    this._header.setFocused(this._focusZone === "header");
+    this._gridEl.setGridFocused(this._focusZone === "grid");
+  }
+
+  _updateModeLabel() {
+    this._header.modeLabel.textContent = formatGridModeBadge({
+      mode: this._effectiveGridMode(),
+      mosaicStatus: this._mosaicStatus,
+    });
+  }
+
+  _openSettings() {
+    this._setFocusZone("grid");
+    this._gridEl.teardown();
+    this._fsEl.teardown();
+    this._settingsEl.open();
+  }
+
+  applyServerPayload(payload) {
+    if (!payload) return;
+    if (payload.area_id) this._area = payload.area_id;
+    if (payload.area_name) this._header.areaLabel.textContent = payload.area_name;
+    if (payload.grid_mode) this._gridMode = normalizeGridMode(payload.grid_mode);
+    if (payload.grid_layout) {
+      const nextLayout = normalizeGridLayout(payload.grid_layout);
+      if (nextLayout !== this._gridLayout) this._page = 1;
+      this._gridLayout = nextLayout;
+    }
+    this._frigateError = payload.frigate_error ? String(payload.frigate_error) : "";
+    if (typeof payload.is_tv_session === "boolean") {
+      this._isTvSession = payload.is_tv_session;
+      this._header.btnCastGrid.classList.toggle("hidden", this._isTvSession);
+    }
+    if (payload.deep_link) this._deepLinkUrl = payload.deep_link;
+    if (payload.app_download_url) this._apkUrl = this._api.url(payload.app_download_url);
+    this._installPrompt.updateLinks({ apkUrl: this._apkUrl, deepLinkUrl: this._deepLinkUrl });
+
+    if (Array.isArray(payload.cameras)) this._cameras = payload.cameras;
+    if (payload.state) this._state = payload.state;
+    if (payload.toast) this.showToast(payload.toast);
+
+    this._syncViews();
+  }
+
+  _syncViews() {
+    const effectiveGridMode = this._effectiveGridMode();
+    this._updateModeLabel();
+
+    const fsMode = this._state.mode === "fullscreen";
+    const activeCam = fsMode
+      ? this._cameras.find((c) => c.camera_id === this._state.active_camera) || this._cameras[0]
+      : null;
+    const effectiveFs = fsMode && Boolean(activeCam);
+    const paused = this._settingsEl.isOpen || effectiveFs;
+
+    if (effectiveFs && activeCam) {
+      this._gridEl.focusCameraById(activeCam.camera_id);
+    }
+
+    this._gridEl.setState({
+      cameras: this._cameras,
+      gridMode: effectiveGridMode,
+      gridLayout: this._gridLayout,
+      page: this._page,
+      frigateError: this._frigateError,
+      paused,
+    });
+
+    this._fsEl.setState({
+      active: !this._settingsEl.isOpen && effectiveFs,
+      camera: activeCam,
+      roomState: this._state,
+      isTvSession: this._isTvSession,
+    });
+    this._header.syncFocus();
+  }
+
+  _handleTvKey(key, action = "down", isRepeat = false) {
+    const k = String(key || "");
+    if (action === "down" && this._installPrompt.isOpen) return this._installPrompt.handleKey(k);
+    if (action === "down" && this._settingsEl.isOpen) return this._settingsEl.handleKey(k);
+    if (this._state.mode === "fullscreen") return this._fsEl.handleKey(k, action, isRepeat);
+    if (action === "down" && this._focusZone === "header") {
+      return this._header.handleKey(k, () => this._setFocusZone("grid"));
+    }
+    if (action === "down") return this._gridEl.handleKey(k);
+    return false;
+  }
+}
+
+defineElement("alice-camera-app", AliceCameraApp);

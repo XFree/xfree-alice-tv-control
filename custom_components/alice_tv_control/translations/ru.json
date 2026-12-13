@@ -12,6 +12,7 @@
           "transfer_radio_mode": "Продолжать похожие треки после переноса на ТВ (Radio Mode)",
           "mute_during_seek": "Приглушать звук при перемотке (без первой секунды с 0:00)",
           "wake_tv_on_transfer": "Включать телевизор (HDMI-CEC / питание) при переносе музыки",
+          "go_home_on_transfer": "Сворачивать активное приложение (HOME) на Android TV при переносе музыки",
           "cloud_seek_delay": "Пауза перед голосовой перемоткой на облачных колонках (IRBIS и др.)",
           "handoff_rooms": "Комнаты для переноса по названию («на кухню / из гостиной»)",
           "pull_source_rooms": "Разрешённые комнаты-источники для «Перекинь сюда» (защита детских)",
@@ -25,13 +26,42 @@
     }
   },
   "options": {
+    "error": {
+      "invalid_json": "Некорректный JSON-объект."
+    },
     "step": {
       "init": {
         "title": "Настройки Alice TV Control",
         "menu_options": {
           "general": "Общие параметры и список команд",
+          "cameras": "Камеры Frigate, PTZ и ТВ-клиент",
+          "voice_help": "Справка: доступные голосовые команды",
           "add_binding": "Добавить ручную привязку (колонка → ТВ)",
           "clear_bindings": "Сбросить все ручные привязки"
+        }
+      },
+      "cameras": {
+        "title": "Камеры Frigate и PTZ на ТВ",
+        "data": {
+          "cameras_enabled": "Включить модуль камер Frigate и голосовое PTZ-управление",
+          "frigate_url": "URL Frigate NVR",
+          "go2rtc_url": "URL go2rtc (WebRTC / stream.mp4)",
+          "cameras_mosaic_url": "URL Mosaic GPU Proxy (1-поточная сетка, опционально)",
+          "cameras_hide_disabled": "Скрывать выключенные во Frigate камеры",
+          "cameras_voice_responses": "Голосовые ответы Алисы при переключении камер и PTZ",
+          "cameras_allow_lan_no_auth": "Разрешать доступ из локальной сети (LAN) без токена",
+          "cameras_access_token": "Токен доступа (опционально для внешнего доступа)",
+          "cameras_default_area": "Комната по умолчанию (area_id)",
+          "cameras_ptz_step_seconds": "Длительность одного голосового шага PTZ (сек)",
+          "cameras_fullscreen_quality": "Качество по умолчанию на полном экране",
+          "cameras_grid_mode": "Режим сетки камер",
+          "cameras_grid_layout": "Размер сетки камер (по страницам)",
+          "cameras_grid_fps": "Частота снапшотов в режиме «Снапшоты» / прогреве (FPS)",
+          "cameras_sidebar_panel": "Показывать «Камеры ТВ» в левом меню Home Assistant",
+          "cameras_app_uri": "Deep-link приложения Android TV",
+          "cameras_apk_url": "URL скачивания APK (если нет локального файла)",
+          "cameras_aliases": "Словарь имён и голосовых алиасов камер (JSON)",
+          "cameras_ptz_config": "Маппинг PTZ-пресетов и автовозврата (JSON)"
         }
       },
       "general": {
@@ -39,12 +69,14 @@
         "data": {
           "auto_bind_by_area": "Автосвязка по комнатам",
           "allow_bare_power_intents": "Перехватывать «Включи/Выключи телевизор» по комнатам (с Wake-on-LAN)",
+          "voice_help_enabled": "Включить голосовую справку («Какие команды есть / для музыки / для камер»)",
           "enabled_commands": "Включённые голосовые команды",
           "device_aliases": "Как называть устройство в фразах (можно добавить своё)",
           "my_wave_mode": "Режим запуска «Моей волны»",
           "transfer_radio_mode": "Продолжать похожие треки после переноса на ТВ (Radio Mode)",
           "mute_during_seek": "Приглушать звук при перемотке (без первой секунды с 0:00)",
           "wake_tv_on_transfer": "Включать телевизор (HDMI-CEC / питание) при переносе музыки",
+          "go_home_on_transfer": "Сворачивать активное приложение (HOME) на Android TV при переносе музыки",
           "cloud_seek_delay": "Пауза перед голосовой перемоткой на облачных колонках (IRBIS и др.)",
           "handoff_rooms": "Комнаты для переноса по названию («на кухню / из гостиной»)",
           "pull_source_rooms": "Разрешённые комнаты-источники для «Перекинь сюда» (защита детских)",
@@ -66,6 +98,10 @@
         "data": {
           "confirm": "Подтвердить удаление всех ручных привязок"
         }
+      },
+      "voice_help": {
+        "title": "Доступные голосовые команды Алисы",
+        "description": "{help_markdown}"
       }
     }
   }

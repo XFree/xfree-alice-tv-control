@@ -814,3 +814,83 @@ def test_transfer_wake_calls_for_android_webos_and_ma() -> None:
     assert adapters.build_transfer_wake_calls(ma_only, is_currently_on=False) == []
     assert adapters.build_transfer_wake_calls(ma_only, is_currently_on=True) == []
 
+    home_android = adapters.build_transfer_home_calls(android_tv)
+    assert len(home_android) == 1
+    assert home_android[0].domain == "remote"
+    assert home_android[0].service == "send_command"
+    assert home_android[0].target == {"entity_id": "remote.televizor"}
+    assert home_android[0].data == {"command": "HOME"}
+    assert adapters.build_transfer_home_calls(webos_tv) == []
+    assert adapters.build_transfer_home_calls(ma_only) == []
+
+
+def test_voice_help_matching_and_dynamic_catalog() -> None:
+    cameras_mod = _load_submodule("cameras")
+    voice_help = _load_submodule("voice_help")
+
+    assert router.match_command("Какие команды есть", const.DEFAULT_ENABLED_COMMANDS) == const.CMD_HELP_ALL
+    assert (
+        router.match_command("Какие команды управления музыкой есть", const.DEFAULT_ENABLED_COMMANDS)
+        == const.CMD_HELP_MUSIC
+    )
+    assert (
+        router.match_command("Какие команды управления камерами есть", const.DEFAULT_ENABLED_COMMANDS)
+        == const.CMD_HELP_CAMERAS
+    )
+    assert (
+        router.match_command("Какие команды управления телевизором есть", const.DEFAULT_ENABLED_COMMANDS)
+        == const.CMD_HELP_TV
+    )
+
+    sample_yaml = (
+        "yandex_station_intents:\n"
+        "  mode: websocket\n"
+        "  intents:\n"
+        "    Мы ушли:\n"
+        "    Мы дома:\n"
+        "      extra_phrases:\n"
+        "        - Мы пришли\n"
+        "    # BEGIN alice_tv_control\n"
+        "    Моя волна на телевизоре:\n"
+        "    # END alice_tv_control\n"
+    )
+    ext = voice_help.extract_external_yandex_intents(sample_yaml)
+    assert ext == [("Мы ушли", ()), ("Мы дома", ("Мы пришли",))]
+
+    cams = [
+        cameras_mod.CameraRecord(
+            camera_id="camera_street_pole",
+            entity_id="camera.camera_street_pole",
+            name="Столб",
+            enabled=True,
+            main_stream="camera_street_pole",
+            sub_stream="camera_street_pole_sub",
+            ptz=cameras_mod.CameraPtzInfo(has_pt=True, has_zoom=True),
+        )
+    ]
+    catalog = voice_help.build_voice_help_catalog(
+        enabled_commands=[const.CMD_MY_WAVE, const.CMD_APP_YOUTUBE, const.CMD_HELP_ALL],
+        handoff_rooms=[("kukhnia", "Кухня", False)],
+        cameras_enabled=True,
+        cameras=cams,
+        external_intents=ext,
+    )
+
+    assert "Перекинь музыку на кухню" in catalog.spoken_for("music")
+    assert "ютуб" in catalog.spoken_for("tv").casefold()
+    assert "Включить ТВ" not in catalog.to_markdown("tv")
+    assert "Столб" in catalog.spoken_for("cameras")
+    assert "Камеру влево" in catalog.spoken_for("cameras")
+    assert "Мы ушли" in catalog.to_markdown("home")
+    assert "Справка по командам" not in catalog.to_markdown("home")
+
+    for cat_id in ("all", "music", "tv", "cameras", "home"):
+        assert len(catalog.spoken_for(cat_id, short=True)) <= 78
+
+    legacy = ["my_wave", "pause"]
+    with_help = router.resolve_enabled_commands(legacy, voice_help_enabled=True)
+    assert all(h in with_help for h in const.HELP_COMMANDS)
+    without_help = router.resolve_enabled_commands(with_help, voice_help_enabled=False)
+    assert without_help == legacy
+
+

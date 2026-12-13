@@ -576,6 +576,21 @@ def build_transfer_wake_calls(
     return []
 
 
+def build_transfer_home_calls(target: TargetTV) -> list[ServiceCallSpec]:
+    """Build calls to minimize any foreground Android TV app before music handoff."""
+    if target.platform == PLATFORM_ANDROID_TV:
+        remote_id = target.remote_entity_id or target.entity_id
+        return [
+            ServiceCallSpec(
+                domain="remote",
+                service="send_command",
+                target={"entity_id": remote_id},
+                data={"command": "HOME"},
+            )
+        ]
+    return []
+
+
 def _build_android_tv_calls(
     target: TargetTV, command: str, opts: AdapterOptions
 ) -> list[ServiceCallSpec]:

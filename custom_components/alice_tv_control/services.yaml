@@ -24,6 +24,10 @@ execute_command:
             - app_youtube
             - power_on
             - power_off
+            - help_all
+            - help_music
+            - help_cameras
+            - help_tv
     area_id:
       name: Комната (area_id)
       required: false
@@ -50,3 +54,85 @@ sync_yandex_intents:
       example: packages/yandex_intents.yaml
       selector:
         text:
+
+camera_action:
+  name: Управление камерами и PTZ на ТВ
+  description: Открывает сетку или конкретную камеру Frigate на ТВ комнаты, либо управляет PTZ-камерой (поворот, зум, пресет, автовозврат).
+  fields:
+    action:
+      name: Действие
+      required: true
+      selector:
+        select:
+          options:
+            - show_grid
+            - select_camera
+            - next
+            - prev
+            - close
+            - quality
+            - ptz_move
+            - ptz_stop
+            - ptz_zoom
+            - ptz_preset
+            - ptz_home
+            - ptz_track_on
+            - ptz_track_off
+            - ptz_hold_toggle
+            - refresh
+    area_id:
+      name: Комната (area_id)
+      required: false
+      selector:
+        area:
+    camera_id:
+      name: ID камеры Frigate (например camera_street_pole)
+      required: false
+      selector:
+        text:
+    argument:
+      name: Аргумент (left/right/up/down, in/out, main/sub или ID пресета)
+      required: false
+      selector:
+        text:
+    speaker_entity_id:
+      name: Колонка (media_player) для голосового ответа
+      required: false
+      selector:
+        entity:
+          domain: media_player
+    from_voice:
+      name: Запущено голосом (будит ТВ и отвечает через Алису)
+      required: false
+      default: false
+      selector:
+        boolean:
+    timed:
+      name: Авто-стоп PTZ после шага
+      required: false
+      default: true
+      selector:
+        boolean:
+
+get_voice_help:
+  name: Получить (и озвучить) справку по голосовым командам
+  description: Динамически собирает список активных голосовых команд Алисы (музыка, ТВ, камеры/PTZ, режимы дома) и при передаче speaker_entity_id озвучивает его на колонке.
+  fields:
+    category:
+      name: Категория справки
+      required: false
+      default: all
+      selector:
+        select:
+          options:
+            - all
+            - music
+            - tv
+            - cameras
+            - home
+    speaker_entity_id:
+      name: Колонка (media_player) для озвучки
+      required: false
+      selector:
+        entity:
+          domain: media_player

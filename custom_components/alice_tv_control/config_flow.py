@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import secrets
 from typing import Any
 
 import voluptuous as vol
@@ -13,9 +16,29 @@ from .const import (
     ALL_COMMANDS,
     CONF_ALLOW_BARE_POWER_INTENTS,
     CONF_AUTO_BIND_BY_AREA,
+    CONF_CAMERAS_ACCESS_TOKEN,
+    CONF_CAMERAS_ALIASES,
+    CONF_CAMERAS_ALLOW_LAN_NO_AUTH,
+    CONF_CAMERAS_APK_URL,
+    CONF_CAMERAS_APP_URI,
+    CONF_CAMERAS_DEFAULT_AREA,
+    CONF_CAMERAS_ENABLED,
+    CONF_CAMERAS_FULLSCREEN_QUALITY,
+    CONF_CAMERAS_GRID_FPS,
+    CONF_CAMERAS_GRID_LAYOUT,
+    CONF_CAMERAS_GRID_MODE,
+    CONF_CAMERAS_HIDE_DISABLED,
+    CONF_CAMERAS_MOSAIC_URL,
+    CONF_CAMERAS_PTZ_CONFIG,
+    CONF_CAMERAS_PTZ_STEP_SECONDS,
+    CONF_CAMERAS_SIDEBAR_PANEL,
+    CONF_CAMERAS_VOICE_RESPONSES,
     CONF_CLOUD_SEEK_DELAY,
     CONF_DEVICE_ALIASES,
     CONF_ENABLED_COMMANDS,
+    CONF_FRIGATE_URL,
+    CONF_GO2RTC_URL,
+    CONF_GO_HOME_ON_TRANSFER,
     CONF_HANDOFF_ROOMS,
     CONF_INTENTS_FILE,
     CONF_KINOPOISK_ACTIVITY,
@@ -26,12 +49,32 @@ from .const import (
     CONF_MY_WAVE_URI,
     CONF_PULL_SOURCE_ROOMS,
     CONF_TRANSFER_RADIO_MODE,
+    CONF_VOICE_HELP_ENABLED,
     CONF_VOLUME_STEPS,
     CONF_WAKE_TV_ON_TRANSFER,
     CONF_YOUTUBE_ACTIVITY,
+    DATA_CAMERA_MANAGER,
+    DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH,
+    DEFAULT_CAMERAS_APK_URL,
+    DEFAULT_CAMERAS_APP_URI,
+    DEFAULT_CAMERAS_ENABLED,
+    DEFAULT_CAMERAS_FULLSCREEN_QUALITY,
+    DEFAULT_CAMERAS_GRID_FPS,
+    DEFAULT_CAMERAS_GRID_LAYOUT,
+    DEFAULT_CAMERAS_GRID_MODE,
+    DEFAULT_CAMERAS_HIDE_DISABLED,
+    DEFAULT_CAMERAS_MOSAIC_URL,
+    DEFAULT_CAMERA_PTZ_CONFIG,
+    DEFAULT_CAMERAS_PTZ_STEP_SECONDS,
+    DEFAULT_CAMERAS_SIDEBAR_PANEL,
+    DEFAULT_CAMERAS_VOICE_RESPONSES,
+    DEFAULT_CAMERA_ALIASES,
     DEFAULT_CLOUD_SEEK_DELAY,
     DEFAULT_DEVICE_ALIASES,
     DEFAULT_ENABLED_COMMANDS,
+    DEFAULT_FRIGATE_URL,
+    DEFAULT_GO2RTC_URL,
+    DEFAULT_GO_HOME_ON_TRANSFER,
     DEFAULT_INTENT_TEMPLATES,
     DEFAULT_INTENTS_FILE,
     DEFAULT_KINOPOISK_ACTIVITY,
@@ -39,15 +82,20 @@ from .const import (
     DEFAULT_MUTE_DURING_SEEK,
     DEFAULT_MY_WAVE_URI,
     DEFAULT_TRANSFER_RADIO_MODE,
+    DEFAULT_VOICE_HELP_ENABLED,
     DEFAULT_VOLUME_STEPS,
     DEFAULT_WAKE_TV_ON_TRANSFER,
     DEFAULT_YOUTUBE_ACTIVITY,
     DOMAIN,
+    GRID_MODE_MOSAIC,
+    GRID_MODE_SNAPSHOTS,
     WAVE_MODE_MUSIC_ASSISTANT,
     WAVE_MODE_TV_APP,
 )
+from .cameras import normalize_grid_layout, normalize_grid_mode
 from .discovery import discover_room_media, format_discovery_summary
 from .templates import KNOWN_DEVICE_PAIR_MAP
+from .voice_help import build_voice_help_catalog, extract_external_yandex_intents
 
 
 def _device_alias_options() -> list[selector.SelectOptionDict]:
@@ -224,7 +272,306 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
     ) -> config_entries.ConfigFlowResult:
         return self.async_show_menu(
             step_id="init",
-            menu_options=["general", "add_binding", "clear_bindings"],
+            menu_options=["general", "cameras", "voice_help", "add_binding", "clear_bindings"],
+        )
+
+    async def async_step_voice_help(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        if user_input is not None:
+            return await self.async_step_init()
+
+        opts = dict(self.config_entry.options)
+        areas = discover_room_media(self.hass)
+        handoff_ids = set(opts.get(CONF_HANDOFF_ROOMS) or [])
+        handoff_specs = [
+            (aid, bucket.area_name, bool(bucket.ma_players))
+            for aid, bucket in sorted(areas.items(), key=lambda x: x[1].area_name.casefold())
+            if aid in handoff_ids
+        ]
+
+        intents_rel = str(opts.get(CONF_INTENTS_FILE) or DEFAULT_INTENTS_FILE)
+        intents_path = Path(self.hass.config.path(intents_rel))
+
+        def _read_ext() -> list[tuple[str, tuple[str, ...]]]:
+            if not intents_path.exists():
+                return []
+            return extract_external_yandex_intents(intents_path.read_text(encoding="utf-8"))
+
+        external_intents = await self.hass.async_add_executor_job(_read_ext)
+        mgr = self.hass.data.get(DOMAIN, {}).get(DATA_CAMERA_MANAGER)
+        cam_enabled = bool((mgr and mgr.enabled) or opts.get(CONF_CAMERAS_ENABLED, DEFAULT_CAMERAS_ENABLED))
+        cams = list(mgr._cameras) if mgr and cam_enabled else []
+        scenarios = await mgr.async_get_scenarios() if mgr and cam_enabled else []
+
+        catalog = build_voice_help_catalog(
+            enabled_commands=opts.get(CONF_ENABLED_COMMANDS, DEFAULT_ENABLED_COMMANDS),
+            device_aliases=opts.get(CONF_DEVICE_ALIASES, DEFAULT_DEVICE_ALIASES),
+            allow_bare_power_intents=bool(opts.get(CONF_ALLOW_BARE_POWER_INTENTS, False)),
+            handoff_rooms=handoff_specs,
+            cameras_enabled=cam_enabled,
+            cameras=cams,
+            camera_scenarios=scenarios,
+            external_intents=external_intents,
+        )
+        return self.async_show_form(
+            step_id="voice_help",
+            data_schema=vol.Schema({}),
+            description_placeholders={"help_markdown": catalog.to_markdown()},
+        )
+
+    async def async_step_cameras(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        opts = dict(self.config_entry.options)
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            parsed_aliases = opts.get(CONF_CAMERAS_ALIASES, dict(DEFAULT_CAMERA_ALIASES))
+            parsed_ptz = opts.get(CONF_CAMERAS_PTZ_CONFIG, dict(DEFAULT_CAMERA_PTZ_CONFIG))
+            try:
+                raw_aliases = str(user_input.get(CONF_CAMERAS_ALIASES) or "").strip()
+                if raw_aliases:
+                    val = json.loads(raw_aliases)
+                    if not isinstance(val, dict):
+                        raise ValueError("aliases must be JSON object")
+                    parsed_aliases = val
+            except Exception:  # noqa: BLE001
+                errors[CONF_CAMERAS_ALIASES] = "invalid_json"
+
+            try:
+                raw_ptz = str(user_input.get(CONF_CAMERAS_PTZ_CONFIG) or "").strip()
+                if raw_ptz:
+                    val = json.loads(raw_ptz)
+                    if not isinstance(val, dict):
+                        raise ValueError("ptz must be JSON object")
+                    parsed_ptz = val
+            except Exception:  # noqa: BLE001
+                errors[CONF_CAMERAS_PTZ_CONFIG] = "invalid_json"
+
+            if not errors:
+                token = str(user_input.get(CONF_CAMERAS_ACCESS_TOKEN) or "").strip()
+                if not token:
+                    token = str(
+                        opts.get(CONF_CAMERAS_ACCESS_TOKEN) or secrets.token_urlsafe(24)
+                    )
+                opts.update(
+                    {
+                        CONF_CAMERAS_ENABLED: bool(user_input[CONF_CAMERAS_ENABLED]),
+                        CONF_FRIGATE_URL: str(user_input[CONF_FRIGATE_URL]).strip().rstrip("/"),
+                        CONF_GO2RTC_URL: str(user_input[CONF_GO2RTC_URL]).strip().rstrip("/"),
+                        CONF_CAMERAS_MOSAIC_URL: str(
+                            user_input.get(CONF_CAMERAS_MOSAIC_URL, "")
+                        ).strip().rstrip("/"),
+                        CONF_CAMERAS_HIDE_DISABLED: bool(
+                            user_input[CONF_CAMERAS_HIDE_DISABLED]
+                        ),
+                        CONF_CAMERAS_VOICE_RESPONSES: bool(
+                            user_input[CONF_CAMERAS_VOICE_RESPONSES]
+                        ),
+                        CONF_CAMERAS_ALLOW_LAN_NO_AUTH: bool(
+                            user_input[CONF_CAMERAS_ALLOW_LAN_NO_AUTH]
+                        ),
+                        CONF_CAMERAS_ACCESS_TOKEN: token,
+                        CONF_CAMERAS_DEFAULT_AREA: str(
+                            user_input.get(CONF_CAMERAS_DEFAULT_AREA) or ""
+                        ).strip(),
+                        CONF_CAMERAS_PTZ_STEP_SECONDS: float(
+                            user_input[CONF_CAMERAS_PTZ_STEP_SECONDS]
+                        ),
+                        CONF_CAMERAS_FULLSCREEN_QUALITY: str(
+                            user_input[CONF_CAMERAS_FULLSCREEN_QUALITY]
+                        ),
+                        CONF_CAMERAS_GRID_MODE: str(user_input[CONF_CAMERAS_GRID_MODE]),
+                        CONF_CAMERAS_GRID_LAYOUT: str(
+                            user_input.get(CONF_CAMERAS_GRID_LAYOUT, DEFAULT_CAMERAS_GRID_LAYOUT)
+                        ),
+                        CONF_CAMERAS_GRID_FPS: float(user_input[CONF_CAMERAS_GRID_FPS]),
+                        CONF_CAMERAS_SIDEBAR_PANEL: bool(
+                            user_input[CONF_CAMERAS_SIDEBAR_PANEL]
+                        ),
+                        CONF_CAMERAS_APP_URI: str(user_input[CONF_CAMERAS_APP_URI]).strip(),
+                        CONF_CAMERAS_APK_URL: str(user_input[CONF_CAMERAS_APK_URL]).strip(),
+                        CONF_CAMERAS_ALIASES: parsed_aliases,
+                        CONF_CAMERAS_PTZ_CONFIG: parsed_ptz,
+                    }
+                )
+                return self.async_create_entry(title="", data=opts)
+
+        cur_token = str(opts.get(CONF_CAMERAS_ACCESS_TOKEN) or "").strip()
+        aliases_json = json.dumps(
+            opts.get(CONF_CAMERAS_ALIASES, DEFAULT_CAMERA_ALIASES),
+            ensure_ascii=False,
+            indent=2,
+        )
+        ptz_json = json.dumps(
+            opts.get(CONF_CAMERAS_PTZ_CONFIG, DEFAULT_CAMERA_PTZ_CONFIG),
+            ensure_ascii=False,
+            indent=2,
+        )
+        schema = vol.Schema(
+            {
+                vol.Required(
+                    CONF_CAMERAS_ENABLED,
+                    default=opts.get(CONF_CAMERAS_ENABLED, DEFAULT_CAMERAS_ENABLED),
+                ): bool,
+                vol.Required(
+                    CONF_FRIGATE_URL,
+                    default=opts.get(CONF_FRIGATE_URL, DEFAULT_FRIGATE_URL),
+                ): str,
+                vol.Required(
+                    CONF_GO2RTC_URL,
+                    default=opts.get(CONF_GO2RTC_URL, DEFAULT_GO2RTC_URL),
+                ): str,
+                vol.Optional(
+                    CONF_CAMERAS_MOSAIC_URL,
+                    default=opts.get(CONF_CAMERAS_MOSAIC_URL, DEFAULT_CAMERAS_MOSAIC_URL),
+                ): str,
+                vol.Required(
+                    CONF_CAMERAS_HIDE_DISABLED,
+                    default=opts.get(
+                        CONF_CAMERAS_HIDE_DISABLED, DEFAULT_CAMERAS_HIDE_DISABLED
+                    ),
+                ): bool,
+                vol.Required(
+                    CONF_CAMERAS_VOICE_RESPONSES,
+                    default=opts.get(
+                        CONF_CAMERAS_VOICE_RESPONSES, DEFAULT_CAMERAS_VOICE_RESPONSES
+                    ),
+                ): bool,
+                vol.Required(
+                    CONF_CAMERAS_ALLOW_LAN_NO_AUTH,
+                    default=opts.get(
+                        CONF_CAMERAS_ALLOW_LAN_NO_AUTH, DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH
+                    ),
+                ): bool,
+                vol.Optional(
+                    CONF_CAMERAS_ACCESS_TOKEN,
+                    default=cur_token,
+                ): str,
+                vol.Optional(
+                    CONF_CAMERAS_DEFAULT_AREA,
+                    default=str(opts.get(CONF_CAMERAS_DEFAULT_AREA) or ""),
+                ): str,
+                vol.Required(
+                    CONF_CAMERAS_PTZ_STEP_SECONDS,
+                    default=float(
+                        opts.get(
+                            CONF_CAMERAS_PTZ_STEP_SECONDS, DEFAULT_CAMERAS_PTZ_STEP_SECONDS
+                        )
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0.2,
+                        max=3.0,
+                        step=0.1,
+                        unit_of_measurement="с",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_CAMERAS_FULLSCREEN_QUALITY,
+                    default=opts.get(
+                        CONF_CAMERAS_FULLSCREEN_QUALITY, DEFAULT_CAMERAS_FULLSCREEN_QUALITY
+                    ),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(
+                                value="main",
+                                label="Высокое качество (main-поток)",
+                            ),
+                            selector.SelectOptionDict(
+                                value="sub",
+                                label="Низкое качество (sub-поток)",
+                            ),
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
+                    CONF_CAMERAS_GRID_MODE,
+                    default=normalize_grid_mode(
+                        opts.get(CONF_CAMERAS_GRID_MODE, DEFAULT_CAMERAS_GRID_MODE)
+                    ),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(
+                                value=GRID_MODE_MOSAIC,
+                                label="GPU Мозаика (1 видеопоток · рекомендуется)",
+                            ),
+                            selector.SelectOptionDict(
+                                value=GRID_MODE_SNAPSHOTS,
+                                label="Снапшоты (фолбэк без прокси мозаики)",
+                            ),
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
+                    CONF_CAMERAS_GRID_LAYOUT,
+                    default=normalize_grid_layout(
+                        opts.get(CONF_CAMERAS_GRID_LAYOUT, DEFAULT_CAMERAS_GRID_LAYOUT)
+                    ),
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(value="auto", label="Авто (все камеры)"),
+                            selector.SelectOptionDict(value="2x2", label="2×2 (4 камеры / стр.)"),
+                            selector.SelectOptionDict(value="3x2", label="3×2 (6 камер / стр.)"),
+                            selector.SelectOptionDict(value="3x3", label="3×3 (9 камер / стр.)"),
+                            selector.SelectOptionDict(value="4x3", label="4×3 (12 камер / стр.)"),
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required(
+                    CONF_CAMERAS_GRID_FPS,
+                    default=float(
+                        opts.get(CONF_CAMERAS_GRID_FPS, DEFAULT_CAMERAS_GRID_FPS)
+                    ),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0.5,
+                        max=5.0,
+                        step=0.5,
+                        unit_of_measurement="fps",
+                        mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_CAMERAS_SIDEBAR_PANEL,
+                    default=bool(
+                        opts.get(CONF_CAMERAS_SIDEBAR_PANEL, DEFAULT_CAMERAS_SIDEBAR_PANEL)
+                    ),
+                ): bool,
+                vol.Required(
+                    CONF_CAMERAS_APP_URI,
+                    default=opts.get(CONF_CAMERAS_APP_URI, DEFAULT_CAMERAS_APP_URI),
+                ): str,
+                vol.Required(
+                    CONF_CAMERAS_APK_URL,
+                    default=opts.get(CONF_CAMERAS_APK_URL, DEFAULT_CAMERAS_APK_URL),
+                ): str,
+                vol.Optional(
+                    CONF_CAMERAS_ALIASES,
+                    default=aliases_json,
+                ): selector.TextSelector(
+                    selector.TextSelectorConfig(multiline=True)
+                ),
+                vol.Optional(
+                    CONF_CAMERAS_PTZ_CONFIG,
+                    default=ptz_json,
+                ): selector.TextSelector(
+                    selector.TextSelectorConfig(multiline=True)
+                ),
+            }
+        )
+        return self.async_show_form(
+            step_id="cameras",
+            data_schema=schema,
+            errors=errors,
         )
 
     async def async_step_general(
@@ -236,12 +583,14 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                 {
                     CONF_AUTO_BIND_BY_AREA: user_input[CONF_AUTO_BIND_BY_AREA],
                     CONF_ALLOW_BARE_POWER_INTENTS: user_input[CONF_ALLOW_BARE_POWER_INTENTS],
+                    CONF_VOICE_HELP_ENABLED: user_input[CONF_VOICE_HELP_ENABLED],
                     CONF_ENABLED_COMMANDS: user_input[CONF_ENABLED_COMMANDS],
                     CONF_DEVICE_ALIASES: user_input[CONF_DEVICE_ALIASES],
                     CONF_MY_WAVE_MODE: user_input[CONF_MY_WAVE_MODE],
                     CONF_TRANSFER_RADIO_MODE: user_input[CONF_TRANSFER_RADIO_MODE],
                     CONF_MUTE_DURING_SEEK: user_input[CONF_MUTE_DURING_SEEK],
                     CONF_WAKE_TV_ON_TRANSFER: user_input[CONF_WAKE_TV_ON_TRANSFER],
+                    CONF_GO_HOME_ON_TRANSFER: user_input[CONF_GO_HOME_ON_TRANSFER],
                     CONF_CLOUD_SEEK_DELAY: float(user_input[CONF_CLOUD_SEEK_DELAY]),
                     CONF_HANDOFF_ROOMS: user_input.get(CONF_HANDOFF_ROOMS, []),
                     CONF_PULL_SOURCE_ROOMS: user_input.get(CONF_PULL_SOURCE_ROOMS, []),
@@ -262,6 +611,10 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                 vol.Required(
                     CONF_ALLOW_BARE_POWER_INTENTS,
                     default=opts.get(CONF_ALLOW_BARE_POWER_INTENTS, False),
+                ): bool,
+                vol.Required(
+                    CONF_VOICE_HELP_ENABLED,
+                    default=opts.get(CONF_VOICE_HELP_ENABLED, DEFAULT_VOICE_HELP_ENABLED),
                 ): bool,
                 vol.Required(
                     CONF_ENABLED_COMMANDS,
@@ -316,6 +669,12 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                     CONF_WAKE_TV_ON_TRANSFER,
                     default=opts.get(
                         CONF_WAKE_TV_ON_TRANSFER, DEFAULT_WAKE_TV_ON_TRANSFER
+                    ),
+                ): bool,
+                vol.Required(
+                    CONF_GO_HOME_ON_TRANSFER,
+                    default=opts.get(
+                        CONF_GO_HOME_ON_TRANSFER, DEFAULT_GO_HOME_ON_TRANSFER
                     ),
                 ): bool,
                 vol.Required(

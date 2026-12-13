@@ -10,6 +10,7 @@ from .adapters import TargetTV
 from .const import (
     DEFAULT_DEVICE_ALIASES,
     DEFAULT_ENABLED_COMMANDS,
+    HELP_COMMANDS,
     MARKER_BEGIN,
     MARKER_END,
 )
@@ -20,6 +21,21 @@ from .templates import (
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
+
+
+def resolve_enabled_commands(
+    configured: Sequence[str] | None,
+    *,
+    voice_help_enabled: bool = True,
+) -> list[str]:
+    """Return effective enabled command IDs, auto-enabling voice help unless opted out."""
+    base = list(configured if configured is not None else DEFAULT_ENABLED_COMMANDS)
+    if not voice_help_enabled:
+        return [c for c in base if c not in HELP_COMMANDS]
+    for h_cmd in HELP_COMMANDS:
+        if h_cmd not in base:
+            base.append(h_cmd)
+    return base
 
 
 def normalize_phrase(text: str) -> str:
@@ -134,6 +150,7 @@ def render_yandex_intents_block(
     device_aliases: Sequence[str] | None = None,
     max_phrases_per_scenario: int = MAX_YANDEX_PHRASES_PER_SCENARIO,
     handoff_rooms: Sequence[tuple[str, str, bool]] | None = None,
+    extra_scenarios: Sequence[tuple[str, Sequence[str]]] | None = None,
     *,
     allow_bare_power_intents: bool = False,
 ) -> str:
@@ -180,6 +197,22 @@ def render_yandex_intents_block(
                 lines.append("      extra_phrases:")
                 for phrase in scenario.extra[: max(0, chunk_size - 1)]:
                     lines.append(f"        - {phrase}")
+
+    if extra_scenarios:
+        for primary_raw, extras_raw in extra_scenarios:
+            head_str = str(primary_raw).strip()
+            if not head_str:
+                continue
+            tail_list = [str(p).strip() for p in (extras_raw or []) if str(p).strip()]
+            combined = [head_str, *tail_list]
+            for idx in range(0, len(combined), chunk_size):
+                chunk = combined[idx : idx + chunk_size]
+                head, tail = chunk[0], chunk[1:]
+                lines.append(f"    {head}:")
+                if tail:
+                    lines.append("      extra_phrases:")
+                    for phrase in tail:
+                        lines.append(f"        - {phrase}")
 
     lines.append(MARKER_END)
     return "\n".join(lines)

@@ -12,6 +12,7 @@
           "transfer_radio_mode": "Continue similar tracks after transfer to TV (Radio Mode)",
           "mute_during_seek": "Mute target briefly while seeking (seamless handoff)",
           "wake_tv_on_transfer": "Power on TV (HDMI-CEC / wake) when transferring music",
+          "go_home_on_transfer": "Minimize foreground app (HOME) on Android TV when transferring music",
           "cloud_seek_delay": "Delay before voice rewind on cloud-only speakers (seconds)",
           "handoff_rooms": "Rooms for named push/pull handoff phrases",
           "pull_source_rooms": "Allowed source rooms for 'Move music here' (excludes kids rooms)",
@@ -25,13 +26,42 @@
     }
   },
   "options": {
+    "error": {
+      "invalid_json": "Invalid JSON object."
+    },
     "step": {
       "init": {
         "title": "Alice TV Control Options",
         "menu_options": {
           "general": "General settings & commands",
+          "cameras": "Frigate cameras, PTZ & TV client",
+          "voice_help": "Help: available voice commands",
           "add_binding": "Add manual binding (speaker -> TV)",
           "clear_bindings": "Clear manual bindings"
+        }
+      },
+      "cameras": {
+        "title": "Frigate Cameras & PTZ on TV",
+        "data": {
+          "cameras_enabled": "Enable Frigate cameras module & voice PTZ",
+          "frigate_url": "Frigate NVR URL",
+          "go2rtc_url": "go2rtc URL (WebRTC / stream.mp4)",
+          "cameras_mosaic_url": "Mosaic GPU Proxy URL (1-stream grid, optional)",
+          "cameras_hide_disabled": "Hide cameras disabled in Frigate",
+          "cameras_voice_responses": "Voice replies via Alice on camera/PTZ actions",
+          "cameras_allow_lan_no_auth": "Allow LAN access without token",
+          "cameras_access_token": "Access token (optional for external access)",
+          "cameras_default_area": "Default room (area_id)",
+          "cameras_ptz_step_seconds": "Single voice PTZ step duration (sec)",
+          "cameras_fullscreen_quality": "Default fullscreen stream quality",
+          "cameras_grid_mode": "Camera grid mode",
+          "cameras_grid_layout": "Grid size preset (paginated)",
+          "cameras_grid_fps": "Snapshot refresh rate for Snapshots / warmup (FPS)",
+          "cameras_sidebar_panel": "Show 'TV Cameras' panel in Home Assistant sidebar",
+          "cameras_app_uri": "Android TV app deep-link URI",
+          "cameras_apk_url": "Fallback APK download URL",
+          "cameras_aliases": "Camera names & voice aliases (JSON)",
+          "cameras_ptz_config": "PTZ preset mapping & auto-return config (JSON)"
         }
       },
       "general": {
@@ -39,12 +69,14 @@
         "data": {
           "auto_bind_by_area": "Auto-bind by area",
           "allow_bare_power_intents": "Intercept bare 'Turn on/off TV' per room (with Wake-on-LAN)",
+          "voice_help_enabled": "Enable voice help ('What commands exist / for music / for cameras')",
           "enabled_commands": "Enabled voice commands",
           "device_aliases": "Device aliases in voice templates (custom values allowed)",
           "my_wave_mode": "My Wave playback mode",
           "transfer_radio_mode": "Continue similar tracks after transfer to TV (Radio Mode)",
           "mute_during_seek": "Mute target briefly while seeking (seamless handoff)",
           "wake_tv_on_transfer": "Power on TV (HDMI-CEC / wake) when transferring music",
+          "go_home_on_transfer": "Minimize foreground app (HOME) on Android TV when transferring music",
           "cloud_seek_delay": "Delay before voice rewind on cloud-only speakers (seconds)",
           "handoff_rooms": "Rooms for named push/pull handoff phrases",
           "pull_source_rooms": "Allowed source rooms for 'Move music here' (excludes kids rooms)",
@@ -66,6 +98,10 @@
         "data": {
           "confirm": "Confirm removing all manual bindings"
         }
+      },
+      "voice_help": {
+        "title": "Available Alice Voice Commands",
+        "description": "{help_markdown}"
       }
     }
   }

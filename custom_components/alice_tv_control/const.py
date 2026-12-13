@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Final
+from typing import Any, Final
 
 DOMAIN: Final = "alice_tv_control"
 EVENT_YANDEX_INTENT: Final = "yandex_intent"
@@ -28,11 +28,15 @@ CONF_PULL_SOURCE_ROOMS: Final = "pull_source_rooms"
 CONF_WOL_MACS: Final = "wol_macs"
 CONF_ALLOW_BARE_POWER_INTENTS: Final = "allow_bare_power_intents"
 CONF_WAKE_TV_ON_TRANSFER: Final = "wake_tv_on_transfer"
+CONF_GO_HOME_ON_TRANSFER: Final = "go_home_on_transfer"
+CONF_VOICE_HELP_ENABLED: Final = "voice_help_enabled"
+DEFAULT_VOICE_HELP_ENABLED: Final = True
 
 DEFAULT_DEVICE_ALIASES: Final[list[str]] = ["телевизор", "приставка"]
 DEFAULT_TRANSFER_RADIO_MODE: Final = True
 DEFAULT_MUTE_DURING_SEEK: Final = True
 DEFAULT_WAKE_TV_ON_TRANSFER: Final = True
+DEFAULT_GO_HOME_ON_TRANSFER: Final = True
 DEFAULT_CLOUD_SEEK_DELAY: Final = 7.5
 DEFAULT_WOL_WAIT_SECONDS: Final = 10.0
 DEFAULT_TV_WAKE_WAIT_SECONDS: Final = 3.0
@@ -74,6 +78,17 @@ CMD_APP_KINOPOISK: Final = "app_kinopoisk"
 CMD_APP_YOUTUBE: Final = "app_youtube"
 CMD_POWER_ON: Final = "power_on"
 CMD_POWER_OFF: Final = "power_off"
+CMD_HELP_ALL: Final = "help_all"
+CMD_HELP_MUSIC: Final = "help_music"
+CMD_HELP_CAMERAS: Final = "help_cameras"
+CMD_HELP_TV: Final = "help_tv"
+
+HELP_COMMANDS: Final[tuple[str, ...]] = (
+    CMD_HELP_ALL,
+    CMD_HELP_MUSIC,
+    CMD_HELP_CAMERAS,
+    CMD_HELP_TV,
+)
 
 ALL_COMMANDS: Final[tuple[str, ...]] = (
     CMD_MY_WAVE,
@@ -92,6 +107,10 @@ ALL_COMMANDS: Final[tuple[str, ...]] = (
     CMD_APP_YOUTUBE,
     CMD_POWER_ON,
     CMD_POWER_OFF,
+    CMD_HELP_ALL,
+    CMD_HELP_MUSIC,
+    CMD_HELP_CAMERAS,
+    CMD_HELP_TV,
 )
 
 # Power commands are opt-in by default so they don't collide with built-in Alice skills.
@@ -110,6 +129,10 @@ DEFAULT_ENABLED_COMMANDS: Final[list[str]] = [
     CMD_MUTE,
     CMD_APP_KINOPOISK,
     CMD_APP_YOUTUBE,
+    CMD_HELP_ALL,
+    CMD_HELP_MUSIC,
+    CMD_HELP_CAMERAS,
+    CMD_HELP_TV,
 ]
 
 DEFAULT_INTENT_TEMPLATES: Final[dict[str, dict[str, object]]] = {
@@ -313,6 +336,38 @@ DEFAULT_INTENT_TEMPLATES: Final[dict[str, dict[str, object]]] = {
             "Отключи приставку",
         ],
     },
+    CMD_HELP_ALL: {
+        "primary": "Какие команды есть",
+        "extra": [
+            "Какие голосовые команды есть",
+            "Справка по командам",
+            "Напомни команды",
+        ],
+    },
+    CMD_HELP_MUSIC: {
+        "primary": "Какие команды управления музыкой есть",
+        "extra": [
+            "Какие команды для музыки",
+            "Команды музыки",
+            "Как управлять музыкой",
+        ],
+    },
+    CMD_HELP_CAMERAS: {
+        "primary": "Какие команды управления камерами есть",
+        "extra": [
+            "Какие команды для камер",
+            "Команды камер",
+            "Как управлять камерами",
+        ],
+    },
+    CMD_HELP_TV: {
+        "primary": "Какие команды управления телевизором есть",
+        "extra": [
+            "Какие команды для телевизора",
+            "Команды телевизора",
+            "Как управлять телевизором",
+        ],
+    },
 }
 
 # Marker comments for idempotent sync into yandex_intents.yaml
@@ -334,3 +389,209 @@ PLATFORM_PRIORITY: Final[dict[str, int]] = {
 SERVICE_EXECUTE_COMMAND: Final = "execute_command"
 SERVICE_EXPORT_INTENTS: Final = "export_yandex_intents"
 SERVICE_SYNC_INTENTS: Final = "sync_yandex_intents"
+SERVICE_CAMERA_ACTION: Final = "camera_action"
+SERVICE_GET_VOICE_HELP: Final = "get_voice_help"
+
+# Internal runtime storage keys inside hass.data[DOMAIN]
+DATA_VIEWS_REGISTERED: Final = "_views_registered"
+DATA_CAMERA_MANAGER: Final = "_camera_manager"
+DATA_SKIP_NEXT_RELOAD: Final = "_skip_next_reload"
+DATA_PANEL_REGISTERED: Final = "_panel_registered"
+
+PANEL_URL_PATH: Final = "alice-tv-cameras"
+
+# Frigate / TV Cameras module configuration keys
+CONF_CAMERAS_ENABLED: Final = "cameras_enabled"
+CONF_FRIGATE_URL: Final = "frigate_url"
+CONF_GO2RTC_URL: Final = "go2rtc_url"
+CONF_CAMERAS_HIDE_DISABLED: Final = "cameras_hide_disabled"
+CONF_CAMERAS_VOICE_RESPONSES: Final = "cameras_voice_responses"
+CONF_CAMERAS_APP_URI: Final = "cameras_app_uri"
+CONF_CAMERAS_APK_URL: Final = "cameras_apk_url"
+CONF_CAMERAS_ALLOW_LAN_NO_AUTH: Final = "cameras_allow_lan_no_auth"
+CONF_CAMERAS_ACCESS_TOKEN: Final = "cameras_access_token"
+CONF_CAMERAS_PTZ_STEP_SECONDS: Final = "cameras_ptz_step_seconds"
+CONF_CAMERAS_ALIASES: Final = "cameras_aliases"
+CONF_CAMERAS_PTZ_CONFIG: Final = "cameras_ptz_config"
+CONF_CAMERAS_DEFAULT_AREA: Final = "cameras_default_area"
+CONF_CAMERAS_FULLSCREEN_QUALITY: Final = "cameras_fullscreen_quality"
+CONF_CAMERAS_GRID_MODE: Final = "cameras_grid_mode"
+CONF_CAMERAS_GRID_LAYOUT: Final = "cameras_grid_layout"
+CONF_CAMERAS_GRID_FPS: Final = "cameras_grid_fps"
+CONF_CAMERAS_MAX_LIVE_STREAMS: Final = "cameras_max_live_streams"
+CONF_CAMERAS_LIVE_HOLD_SECONDS: Final = "cameras_live_hold_seconds"
+CONF_CAMERAS_LIVE_ROTATION_SECONDS: Final = "cameras_live_rotation_seconds"
+CONF_CAMERAS_FILL_IDLE_SLOTS: Final = "cameras_fill_idle_slots"
+CONF_CAMERAS_SIDEBAR_PANEL: Final = "cameras_sidebar_panel"
+CONF_CAMERAS_MOSAIC_URL: Final = "cameras_mosaic_url"
+
+DEFAULT_CAMERAS_ENABLED: Final = False
+DEFAULT_FRIGATE_URL: Final = "http://192.168.31.140:5000"
+DEFAULT_GO2RTC_URL: Final = "http://192.168.31.140:1984"
+DEFAULT_CAMERAS_MOSAIC_URL: Final = "http://192.168.31.140:8095"
+DEFAULT_CAMERAS_HIDE_DISABLED: Final = True
+DEFAULT_CAMERAS_VOICE_RESPONSES: Final = True
+DEFAULT_CAMERAS_APP_URI: Final = "alicecam://open"
+DEFAULT_CAMERAS_APK_URL: Final = (
+    "https://github.com/XFree/alice-tv-control/releases/latest/download/alice-tv-cameras.apk"
+)
+DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH: Final = True
+DEFAULT_CAMERAS_PTZ_STEP_SECONDS: Final = 0.6
+DEFAULT_CAMERAS_FULLSCREEN_QUALITY: Final = "main"
+DEFAULT_CAMERAS_GRID_MODE: Final = "mosaic"
+DEFAULT_CAMERAS_GRID_LAYOUT: Final = "auto"
+VALID_GRID_LAYOUTS: Final[tuple[str, ...]] = ("auto", "2x2", "3x2", "3x3", "4x3")
+DEFAULT_CAMERAS_GRID_FPS: Final = 2.5
+DEFAULT_CAMERAS_MAX_LIVE_STREAMS: Final = 3
+DEFAULT_CAMERAS_LIVE_HOLD_SECONDS: Final = 15
+DEFAULT_CAMERAS_LIVE_ROTATION_SECONDS: Final = 15
+DEFAULT_CAMERAS_FILL_IDLE_SLOTS: Final = True
+DEFAULT_CAMERAS_SIDEBAR_PANEL: Final = True
+
+GRID_MODE_ADAPTIVE: Final = "adaptive"
+GRID_MODE_WEBRTC: Final = "webrtc"
+GRID_MODE_SNAPSHOTS: Final = "snapshots"
+GRID_MODE_MOSAIC: Final = "mosaic"
+
+GRID_POLICY_AUTO: Final = "auto"
+GRID_POLICY_ALWAYS_LIVE: Final = "always_live"
+GRID_POLICY_ALWAYS_SNAPSHOT: Final = "always_snapshot"
+VALID_GRID_POLICIES: Final[tuple[str, ...]] = (
+    GRID_POLICY_AUTO,
+    GRID_POLICY_ALWAYS_LIVE,
+    GRID_POLICY_ALWAYS_SNAPSHOT,
+)
+
+# Dangerous ASECAM / OEM firmware service presets that must never be exposed in UI/voice
+DANGEROUS_ASECAM_PRESETS: Final[frozenset[str]] = frozenset(
+    {"preset060", "preset096", "preset253"}
+)
+
+# Camera voice action IDs
+CAM_ACT_SHOW_GRID: Final = "show_grid"
+CAM_ACT_SELECT_CAMERA: Final = "select_camera"
+CAM_ACT_CLOSE: Final = "close"
+CAM_ACT_NEXT: Final = "next"
+CAM_ACT_PREV: Final = "prev"
+CAM_ACT_QUALITY: Final = "quality"
+CAM_ACT_PTZ_MOVE: Final = "ptz_move"
+CAM_ACT_PTZ_STOP: Final = "ptz_stop"
+CAM_ACT_PTZ_ZOOM: Final = "ptz_zoom"
+CAM_ACT_PTZ_PRESET: Final = "ptz_preset"
+CAM_ACT_PTZ_HOME: Final = "ptz_home"
+CAM_ACT_PTZ_TRACK_ON: Final = "ptz_track_on"
+CAM_ACT_PTZ_TRACK_OFF: Final = "ptz_track_off"
+CAM_ACT_PTZ_HOLD_TOGGLE: Final = "ptz_hold_toggle"
+CAM_ACT_REFRESH: Final = "refresh"
+CAM_ACT_FOCUS_CAMERA: Final = "focus_camera"
+CAM_ACT_CAST_TO_TV: Final = "cast_to_tv"
+PTZ_MANUAL_WATCHDOG_SECONDS: Final = 6.0
+
+ALL_CAMERA_ACTIONS: Final[tuple[str, ...]] = (
+    CAM_ACT_SHOW_GRID,
+    CAM_ACT_SELECT_CAMERA,
+    CAM_ACT_CLOSE,
+    CAM_ACT_NEXT,
+    CAM_ACT_PREV,
+    CAM_ACT_QUALITY,
+    CAM_ACT_PTZ_MOVE,
+    CAM_ACT_PTZ_STOP,
+    CAM_ACT_PTZ_ZOOM,
+    CAM_ACT_PTZ_PRESET,
+    CAM_ACT_PTZ_HOME,
+    CAM_ACT_PTZ_TRACK_ON,
+    CAM_ACT_PTZ_TRACK_OFF,
+    CAM_ACT_PTZ_HOLD_TOGGLE,
+    CAM_ACT_REFRESH,
+    CAM_ACT_FOCUS_CAMERA,
+    CAM_ACT_CAST_TO_TV,
+)
+
+# Default camera aliases (Russian UI names + voice phrase stems)
+DEFAULT_CAMERA_ALIASES: Final[dict[str, dict[str, Any]]] = {
+    "camera_street_pole": {
+        "name": "Столб (улица)",
+        "phrases": ["столб", "ворота"],
+    },
+    "camera_hall": {
+        "name": "Гостиная",
+        "phrases": ["гостиную", "гостиная"],
+    },
+    "camera_hallway": {
+        "name": "Прихожая",
+        "phrases": ["прихожую", "прихожая"],
+    },
+    "camera_floor2": {
+        "name": "Второй этаж",
+        "phrases": ["второй этаж", "втором этаже"],
+    },
+    "camera_feeder": {
+        "name": "Кормушка",
+        "phrases": ["кормушку", "кормушка"],
+    },
+    "camera_utility": {
+        "name": "Техпомещение",
+        "phrases": ["техпомещение", "котельную"],
+    },
+    "camera_aquarium": {
+        "name": "Аквариум",
+        "phrases": ["аквариум"],
+        "grid_policy": "always_snapshot",
+    },
+    "camera_entry": {
+        "name": "Вход",
+        "phrases": ["вход", "крыльцо"],
+    },
+    "camera_parking_zoom": {
+        "name": "Парковка PTZ",
+        "phrases": ["парковку", "парковка"],
+    },
+    "camera_parking_static": {
+        "name": "Парковка обзор",
+        "phrases": ["парковка обзор"],
+    },
+    "camera_street": {
+        "name": "Улица",
+        "phrases": ["улицу", "улица"],
+    },
+    "camera_terrasa": {
+        "name": "Терраса",
+        "phrases": ["террасу", "терраса"],
+    },
+}
+
+# Default PTZ preset mappings & auto-return policies per camera
+DEFAULT_CAMERA_PTZ_CONFIG: Final[dict[str, dict[str, Any]]] = {
+    "camera_street_pole": {
+        "home_preset": "preset002",
+        "pre_return_preset": "preset081",
+        "auto_return_seconds": 180,
+        "whitelist_only": True,
+        "track_on_preset": "preset080",
+        "track_off_preset": "preset081",
+        "presets": [
+            {"id": "preset002", "label": "Дом", "role": "home", "voice": ["дом", "домой"]},
+            {
+                "id": "preset080",
+                "label": "Слежение вкл",
+                "role": "track_on",
+                "voice": ["слежение вкл"],
+            },
+            {
+                "id": "preset081",
+                "label": "Слежение выкл",
+                "role": "track_off",
+                "voice": ["слежение выкл"],
+            },
+            {"id": "preset090", "label": "ИК авто", "voice": []},
+            {"id": "preset088", "label": "ИК вкл", "voice": []},
+            {"id": "preset089", "label": "ИК выкл", "voice": []},
+            {"id": "preset082", "label": "Сигнальный свет вкл", "voice": []},
+            {"id": "preset083", "label": "Сигнальный свет выкл", "voice": []},
+            {"id": "preset071", "label": "Круиз", "voice": ["круиз"]},
+            {"id": "preset099", "label": "Гориз. скан", "voice": []},
+            {"id": "preset062", "label": "Автофокус AF", "voice": []},
+            {"id": "preset064", "label": "Zoom AF (KF)", "voice": []},
+        ],
+    }
+}

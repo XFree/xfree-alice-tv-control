@@ -1,0 +1,711 @@
+"""Unit tests for Frigate camera parsing, PTZ presets, voice matching, and LAN auth."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+from pathlib import Path
+
+import yaml
+
+PKG_DIR = (
+    Path(__file__).resolve().parent.parent
+    / "custom_components"
+    / "alice_tv_control"
+)
+
+
+def _load_submodule(name: str):
+    pkg_name = "alice_tv_control_pkg"
+    if pkg_name not in sys.modules:
+        pkg = types.ModuleType(pkg_name)
+        pkg.__path__ = [str(PKG_DIR)]  # type: ignore[attr-defined]
+        sys.modules[pkg_name] = pkg
+    full = f"{pkg_name}.{name}"
+    if full in sys.modules:
+        return sys.modules[full]
+    spec = importlib.util.spec_from_file_location(full, PKG_DIR / f"{name}.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[full] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+const = _load_submodule("const")
+router = _load_submodule("router")
+cameras = _load_submodule("cameras")
+
+
+SAMPLE_FRIGATE_CONFIG = {
+    "cameras": {
+        "camera_street_pole": {
+            "enabled": True,
+            "live": {
+                "streams": {
+                    "Высокое качество": "camera_street_pole",
+                    "Низкое качество": "camera_street_pole_sub",
+                }
+            },
+        },
+        "camera_hall": {
+            "enabled": True,
+            "live": {
+                "streams": {
+                    "Высокое качество": "camera_hall",
+                    "Низкое качество": "camera_hall_sub",
+                }
+            },
+        },
+        "camera_aquarium": {
+            "enabled": True,
+            "live": {"streams": {"Высокое качество": "camera_aquarium"}},
+        },
+        "camera_entry": {
+            "enabled": False,
+            "live": {
+                "streams": {
+                    "Высокое качество": "camera_entry",
+                    "Низкое качество": "camera_camera_entry_sub",
+                }
+            },
+        },
+    }
+}
+
+SAMPLE_PTZ_INFO = {
+    "camera_street_pole": {
+        "features": ["pt", "zoom", "pt-r", "zoom-r", "zoom-a", "focus"],
+        "presets": [f"preset{i:03d}" for i in range(1, 257)],
+    },
+    "camera_hall": {
+        "features": ["pt", "pt-r"],
+        "presets": [f"preset{i}" for i in range(1, 9)],
+    },
+}
+
+
+def test_parse_frigate_cameras_hide_disabled_and_whitelist() -> None:
+    recs = cameras.parse_frigate_cameras(
+        SAMPLE_FRIGATE_CONFIG,
+        SAMPLE_PTZ_INFO,
+        hide_disabled=True,
+    )
+    ids = [r.camera_id for r in recs]
+    assert "camera_entry" not in ids
+    assert set(ids) == {"camera_street_pole", "camera_hall", "camera_aquarium"}
+
+    pole = next(r for r in recs if r.camera_id == "camera_street_pole")
+    assert pole.name == "Столб (улица)"
+    assert pole.main_stream == "camera_street_pole"
+    assert pole.sub_stream == "camera_street_pole_sub"
+    assert pole.ptz.has_pt is True
+    assert pole.ptz.has_zoom is True
+    assert pole.ptz.home_preset == "preset002"
+    assert pole.ptz.pre_return_preset == "preset081"
+    assert pole.ptz.auto_return_seconds == 180
+
+    pole_preset_ids = {p.id for p in pole.ptz.presets}
+    assert "preset002" in pole_preset_ids
+    assert "preset080" in pole_preset_ids
+    # Dangerous ASECAM firmware resets/clears must never appear
+    assert not (pole_preset_ids & const.DANGEROUS_ASECAM_PRESETS)
+    assert len(pole.ptz.presets) < 20  # whitelisted, not raw 256 dump
+
+    hall = next(r for r in recs if r.camera_id == "camera_hall")
+    assert hall.ptz.has_pt is True
+    assert hall.ptz.has_zoom is False
+    assert [p.id for p in hall.ptz.presets] == [f"preset{i}" for i in range(1, 9)]
+
+    aq = next(r for r in recs if r.camera_id == "camera_aquarium")
+    assert aq.main_stream == "camera_aquarium"
+    assert aq.sub_stream == "camera_aquarium"
+    assert aq.ptz.is_ptz is False
+
+
+def test_parse_frigate_cameras_show_disabled_at_end() -> None:
+    recs = cameras.parse_frigate_cameras(
+        SAMPLE_FRIGATE_CONFIG,
+        SAMPLE_PTZ_INFO,
+        hide_disabled=False,
+    )
+    assert recs[-1].camera_id == "camera_entry"
+    assert recs[-1].enabled is False
+    assert recs[-1].sub_stream == "camera_camera_entry_sub"
+
+
+def test_build_camera_intent_scenarios_respects_yandex_4_phrase_limit() -> None:
+    recs = cameras.parse_frigate_cameras(
+        SAMPLE_FRIGATE_CONFIG,
+        SAMPLE_PTZ_INFO,
+        hide_disabled=True,
+    )
+    scenarios = cameras.build_camera_intent_scenarios(recs)
+    assert scenarios
+    for sc in scenarios:
+        assert 1 + len(sc.extra) <= 4
+
+    # Render inside yandex_intents.yaml block and validate YAML + <=3 extra_phrases
+    extra_pairs = [(sc.primary, sc.extra) for sc in scenarios]
+    block = router.render_yandex_intents_block(extra_scenarios=extra_pairs)
+    parsed = yaml.safe_load("yandex_station_intents:\n  intents:\n" + block)
+    intents = parsed["yandex_station_intents"]["intents"]
+    assert "Покажи камеры" in intents
+    assert "Покажи столб" in intents
+    assert "Камеру влево" in intents
+    for _, body in intents.items():
+        if body and "extra_phrases" in body:
+            assert len(body["extra_phrases"]) <= 3
+
+
+def test_match_camera_voice_commands() -> None:
+    recs = cameras.parse_frigate_cameras(
+        SAMPLE_FRIGATE_CONFIG,
+        SAMPLE_PTZ_INFO,
+        hide_disabled=True,
+    )
+    scenarios = cameras.build_camera_intent_scenarios(recs)
+
+    m_grid = cameras.match_camera_voice_command("  открой   камеры ", scenarios)
+    assert m_grid and m_grid.action == const.CAM_ACT_SHOW_GRID
+
+    m_pole = cameras.match_camera_voice_command("Покажи ворота", scenarios)
+    assert m_pole and m_pole.action == const.CAM_ACT_SELECT_CAMERA
+    assert m_pole.camera_id == "camera_street_pole"
+
+    m_left = cameras.match_camera_voice_command("Поверни влево", scenarios)
+    assert m_left and m_left.action == const.CAM_ACT_PTZ_MOVE and m_left.argument == "left"
+
+    m_home = cameras.match_camera_voice_command("Камеру домой", scenarios)
+    assert m_home and m_home.action == const.CAM_ACT_PTZ_HOME
+
+    m_track = cameras.match_camera_voice_command("Включи слежение", scenarios)
+    assert m_track and m_track.action == const.CAM_ACT_PTZ_TRACK_ON
+
+    m_cruise = cameras.match_camera_voice_command("Включи круиз", scenarios)
+    assert m_cruise and m_cruise.action == const.CAM_ACT_PTZ_PRESET
+    assert m_cruise.camera_id == "camera_street_pole"
+    assert m_cruise.argument == "preset071"
+
+
+def test_lan_and_token_authorization() -> None:
+    assert cameras.is_authorized_request("192.168.31.104", None, "secret", allow_lan_no_auth=True)
+    assert cameras.is_authorized_request("127.0.0.1", None, "secret", allow_lan_no_auth=True)
+    assert cameras.is_authorized_request("::ffff:192.168.31.30", None, "secret", allow_lan_no_auth=True)
+    assert not cameras.is_authorized_request("8.8.8.8", None, "secret", allow_lan_no_auth=True)
+    assert not cameras.is_authorized_request("8.8.8.8", "wrong", "secret", allow_lan_no_auth=True)
+    assert cameras.is_authorized_request("8.8.8.8", "secret", "secret", allow_lan_no_auth=True)
+    assert not cameras.is_authorized_request("192.168.31.104", None, "secret", allow_lan_no_auth=False)
+    assert cameras.is_authorized_request("192.168.31.104", "secret", "secret", allow_lan_no_auth=False)
+
+
+def test_voice_replies_and_deep_link() -> None:
+    assert cameras.format_camera_voice_reply(const.CAM_ACT_SHOW_GRID) == "Открываю камеры"
+    assert (
+        cameras.format_camera_voice_reply(const.CAM_ACT_SELECT_CAMERA, camera_name="Столб")
+        == "Показываю Столб"
+    )
+    assert (
+        cameras.format_camera_voice_reply(const.CAM_ACT_PTZ_HOME, error="Эта камера не поворотная")
+        == "Эта камера не поворотная"
+    )
+    uri = cameras.build_deep_link(
+        "alicecam://open",
+        ha_url="http://192.168.31.30:8123/",
+        area_id="gostinaia",
+        camera_id="camera_street_pole",
+    )
+    assert uri.startswith("alicecam://open?")
+    assert "ha_url=http%3A%2F%2F192.168.31.30%3A8123" in uri
+    assert "area=gostinaia" in uri
+    assert "camera=camera_street_pole" in uri
+
+
+def test_per_camera_quality_and_stream_overrides() -> None:
+    st = cameras.RoomViewerState(area_id="gostinaia")
+    assert st.quality == "main"
+
+    recs = cameras.parse_frigate_cameras(
+        SAMPLE_FRIGATE_CONFIG,
+        SAMPLE_PTZ_INFO,
+        hide_disabled=True,
+        default_fullscreen_quality="main",
+        aliases_cfg={
+            "camera_hall": {
+                "name": "Гостиная HD",
+                "phrases": ["гостиную"],
+                "default_quality": "sub",
+                "main_stream": "camera_hall_custom_hd",
+                "sub_stream": "camera_hall_custom_sd",
+            }
+        },
+    )
+    pole = next(r for r in recs if r.camera_id == "camera_street_pole")
+    assert pole.default_quality == "main"
+    assert pole.streams == {
+        "Высокое качество": "camera_street_pole",
+        "Низкое качество": "camera_street_pole_sub",
+    }
+
+    hall = next(r for r in recs if r.camera_id == "camera_hall")
+    assert hall.name == "Гостиная HD"
+    assert hall.default_quality == "sub"
+    assert hall.main_stream == "camera_hall_custom_hd"
+    assert hall.sub_stream == "camera_hall_custom_sd"
+
+
+def test_normalize_grid_mode_and_merge_settings() -> None:
+    assert cameras.normalize_grid_mode(None) == "mosaic"
+    assert cameras.normalize_grid_mode("adaptive") == "mosaic"
+    assert cameras.normalize_grid_mode("webrtc") == "mosaic"
+    assert cameras.normalize_grid_mode("webrtc_sub") == "mosaic"
+    assert cameras.normalize_grid_mode("fast_snapshots") == "snapshots"
+    assert cameras.normalize_grid_mode("eco_snapshots") == "snapshots"
+    assert cameras.normalize_grid_mode("snapshots") == "snapshots"
+    assert cameras.normalize_grid_mode("mosaic") == "mosaic"
+    assert cameras.normalize_grid_mode("gpu_mosaic") == "mosaic"
+
+    assert cameras.normalize_grid_layout(None) == "auto"
+    assert cameras.normalize_grid_layout("3X2") == "3x2"
+    assert cameras.normalize_grid_layout("2x2") == "2x2"
+    assert cameras.normalize_grid_layout("invalid") == "auto"
+
+    recs = cameras.parse_frigate_cameras(SAMPLE_FRIGATE_CONFIG, SAMPLE_PTZ_INFO)
+    base_opts = {
+        const.CONF_CAMERAS_GRID_MODE: "snapshots",
+        const.CONF_CAMERAS_FULLSCREEN_QUALITY: "main",
+    }
+    merged = cameras.merge_settings_into_options(
+        base_opts,
+        {
+            "general": {
+                "grid_mode": "adaptive",
+                "grid_layout": "3x2",
+                "grid_fps": 3.0,
+                "max_live_streams": 4,
+                "live_hold_seconds": 25,
+                "live_rotation_seconds": 20,
+                "fill_idle_slots": False,
+                "sidebar_panel": False,
+                "fullscreen_quality": "sub",
+                "hide_disabled": False,
+                "voice_responses": False,
+                "ptz_step_seconds": 0.8,
+                "default_area": "nasha_komnata",
+            },
+            "cameras": [
+                {
+                    "camera_id": "camera_hall",
+                    "default_quality": "main",
+                    "main_stream": "camera_hall",
+                    "sub_stream": "camera_hall_sub",
+                    "grid_policy": "always_live",
+                    "auto_return_seconds": 60,
+                    "home_preset": "preset1",
+                },
+                {
+                    "camera_id": "camera_street_pole",
+                    "default_quality": "inherit",
+                    "grid_policy": "auto",
+                    "home_preset": "preset096",  # dangerous ASECAM factory reset must be ignored!
+                    "auto_return_seconds": 120,
+                },
+            ],
+        },
+        known_cameras=recs,
+    )
+    assert merged[const.CONF_CAMERAS_GRID_MODE] == "mosaic"
+    assert merged[const.CONF_CAMERAS_GRID_LAYOUT] == "3x2"
+    assert merged[const.CONF_CAMERAS_GRID_FPS] == 3.0
+    assert merged[const.CONF_CAMERAS_MAX_LIVE_STREAMS] == 4
+    assert merged[const.CONF_CAMERAS_LIVE_HOLD_SECONDS] == 25
+    assert merged[const.CONF_CAMERAS_LIVE_ROTATION_SECONDS] == 20
+    assert merged[const.CONF_CAMERAS_FILL_IDLE_SLOTS] is False
+    assert merged[const.CONF_CAMERAS_SIDEBAR_PANEL] is False
+    assert merged[const.CONF_CAMERAS_FULLSCREEN_QUALITY] == "sub"
+    assert merged[const.CONF_CAMERAS_HIDE_DISABLED] is False
+    assert merged[const.CONF_CAMERAS_VOICE_RESPONSES] is False
+    assert merged[const.CONF_CAMERAS_PTZ_STEP_SECONDS] == 0.8
+    assert merged[const.CONF_CAMERAS_DEFAULT_AREA] == "nasha_komnata"
+
+    hall_alias = merged[const.CONF_CAMERAS_ALIASES]["camera_hall"]
+    assert hall_alias["default_quality"] == "main"
+    assert hall_alias["main_stream"] == "camera_hall"
+    assert hall_alias["grid_policy"] == "always_live"
+    assert merged[const.CONF_CAMERAS_PTZ_CONFIG]["camera_hall"]["auto_return_seconds"] == 60
+    assert merged[const.CONF_CAMERAS_PTZ_CONFIG]["camera_hall"]["home_preset"] == "preset1"
+
+    pole_alias = merged[const.CONF_CAMERAS_ALIASES]["camera_street_pole"]
+    assert "default_quality" not in pole_alias
+    assert pole_alias["grid_policy"] == "auto"
+    # Dangerous preset096 did NOT overwrite safe home_preset preset002
+    assert merged[const.CONF_CAMERAS_PTZ_CONFIG]["camera_street_pole"]["home_preset"] == "preset002"
+    assert merged[const.CONF_CAMERAS_PTZ_CONFIG]["camera_street_pole"]["auto_return_seconds"] == 120
+
+
+def _make_cam(
+    cid: str,
+    *,
+    grid_policy: str = "auto",
+    detect_enabled: bool = True,
+    motion_enabled: bool = True,
+    enabled: bool = True,
+) -> cameras.CameraRecord:
+    return cameras.CameraRecord(
+        camera_id=cid,
+        entity_id=f"camera.{cid}",
+        name=cid,
+        enabled=enabled,
+        main_stream=cid,
+        sub_stream=f"{cid}_sub",
+        ptz=cameras.CameraPtzInfo(),
+        grid_policy=grid_policy,
+        detect_enabled=detect_enabled,
+        motion_enabled=motion_enabled,
+    )
+
+
+def test_adaptive_grid_scheduler_priorities_hold_and_rotation() -> None:
+    cams = [
+        _make_cam("cam_pin", grid_policy="always_live"),
+        _make_cam("cam_fish", grid_policy="always_snapshot"),
+        _make_cam("cam_nomotion", detect_enabled=False, motion_enabled=False),
+        _make_cam("cam_motion_only", detect_enabled=False, motion_enabled=True),
+        _make_cam("cam_a"),
+        _make_cam("cam_b"),
+        _make_cam("cam_c"),
+        _make_cam("cam_d"),
+    ]
+    now = 100.0
+    signals = {
+        "cam_fish": cameras.CameraActivitySignal(
+            object_active=True, object_last_changed=now, motion_active=True, motion_last_changed=now
+        ),
+        "cam_nomotion": cameras.CameraActivitySignal(
+            object_active=False, motion_active=True, motion_last_changed=now
+        ),
+        "cam_motion_only": cameras.CameraActivitySignal(
+            object_active=False, motion_active=True, motion_last_changed=now
+        ),
+        "cam_a": cameras.CameraActivitySignal(
+            object_active=False, object_last_changed=now - 5.0, motion_active=False
+        ),
+        "cam_b": cameras.CameraActivitySignal(
+            object_active=True, object_last_changed=now - 1.0
+        ),
+        "cam_c": cameras.CameraActivitySignal(
+            motion_active=True, motion_last_changed=now
+        ),
+        "cam_d": cameras.CameraActivitySignal(),
+    }
+
+    # max_live=3: cam_pin (always_live), cam_b (active object), cam_a (object hold <=15s).
+    # cam_fish excluded by always_snapshot, cam_nomotion ignored for motion because motion_enabled=False.
+    sel, reasons = cameras.select_live_grid_cameras(
+        cams, signals, now=now, max_live=3, hold_seconds=15.0, rotation_seconds=15.0
+    )
+    assert sel == ["cam_pin", "cam_b", "cam_a"]
+    assert reasons == {"cam_pin": "always_live", "cam_b": "object", "cam_a": "object"}
+
+    # After object hold expires on cam_a (now + 20s -> elapsed 25s > 15s), active motion on cam_motion_only takes slot 3
+    sel2, reasons2 = cameras.select_live_grid_cameras(
+        cams, signals, now=now + 20.0, max_live=3, hold_seconds=15.0, rotation_seconds=15.0
+    )
+    assert sel2 == ["cam_pin", "cam_b", "cam_motion_only"]
+    assert reasons2 == {"cam_pin": "always_live", "cam_b": "object", "cam_motion_only": "motion"}
+
+    # Simultaneous active objects exceeding cap rotate cleanly every rotation_seconds
+    overflow_cams = [_make_cam(f"c{i}") for i in range(4)]
+    overflow_sigs = {f"c{i}": cameras.CameraActivitySignal(object_active=True, object_last_changed=100.0) for i in range(4)}
+    s0, _ = cameras.select_live_grid_cameras(
+        overflow_cams, overflow_sigs, now=0.0, max_live=2, rotation_seconds=15.0
+    )
+    s1, _ = cameras.select_live_grid_cameras(
+        overflow_cams, overflow_sigs, now=15.0, max_live=2, rotation_seconds=15.0
+    )
+    s2, _ = cameras.select_live_grid_cameras(
+        overflow_cams, overflow_sigs, now=30.0, max_live=2, rotation_seconds=15.0
+    )
+    assert s0 == ["c0", "c1"]
+    assert s1 == ["c1", "c2"]
+    assert s2 == ["c2", "c3"]
+
+    # Idle slots: fill_idle_slots=False keeps only pinned/active; fill_idle_slots=True prioritizes focused_camera_id
+    idle_sel_off, _ = cameras.select_live_grid_cameras(
+        overflow_cams, {}, now=50.0, max_live=2, fill_idle_slots=False
+    )
+    assert idle_sel_off == []
+    idle_sel_focus, idle_reasons = cameras.select_live_grid_cameras(
+        overflow_cams, {}, now=50.0, max_live=2, fill_idle_slots=True, focused_camera_id="c3"
+    )
+    assert idle_sel_focus == ["c3", "c0"]
+    assert idle_reasons == {"c3": "idle", "c0": "idle"}
+
+
+def test_frontend_web_components_design_budget() -> None:
+    frontend_dir = (
+        Path(__file__).resolve().parents[1]
+        / "custom_components"
+        / "alice_tv_control"
+        / "frontend"
+    )
+    assert not (frontend_dir / "tv_cameras.js").exists(), "legacy monolith tv_cameras.js must be removed"
+
+    html = (frontend_dir / "tv_cameras.html").read_text(encoding="utf-8")
+    assert 'type="module"' in html
+    assert "/api/alice_tv_control/tv/assets/app.js" in html
+    assert "<alice-camera-app></alice-camera-app>" in html
+
+    js_files = sorted(frontend_dir.rglob("*.js"))
+    assert len(js_files) >= 11
+    for jf in js_files:
+        lines = jf.read_text(encoding="utf-8").splitlines()
+        assert len(lines) <= 400, f"{jf.relative_to(frontend_dir)} has {len(lines)} lines (max 400)"
+
+    expected_tags = {
+        frontend_dir / "app.js": 'defineElement("alice-camera-app"',
+        frontend_dir / "components" / "camera-grid.js": 'defineElement("alice-camera-grid"',
+        frontend_dir / "components" / "camera-fullscreen.js": 'defineElement("alice-camera-fullscreen"',
+        frontend_dir / "components" / "camera-settings.js": 'defineElement("alice-camera-settings"',
+        frontend_dir / "components" / "install-prompt.js": 'defineElement("alice-install-prompt"',
+    }
+    for path, marker in expected_tags.items():
+        assert marker in path.read_text(encoding="utf-8"), f"Missing {marker} in {path.name}"
+
+
+def test_normalize_session_id_and_room_state_serialization() -> None:
+    assert cameras.normalize_session_id(None, area_id="gostinaia") == "tv:gostinaia"
+    assert cameras.normalize_session_id("  ", area_id="spalnia") == "tv:spalnia"
+    assert cameras.normalize_session_id("dev-abc123", area_id="gostinaia") == "dev-abc123"
+    assert cameras.normalize_session_id("bad/path?x", area_id="gostinaia") == "tv:gostinaia"
+
+    st_default = cameras.RoomViewerState(area_id="gostinaia")
+    assert st_default.session_id == "tv:gostinaia"
+    payload = st_default.to_dict(now_mono=10.0, hold_return=True, return_deadline=42.0)
+    assert payload["session_id"] == "tv:gostinaia"
+    assert payload["hold_return"] is True
+    assert payload["auto_return_remaining"] == 32
+
+    st_dev = cameras.RoomViewerState(
+        area_id="gostinaia",
+        session_id="dev-phone-1",
+        mode="fullscreen",
+        active_camera="camera_floor2",
+    )
+    assert st_dev.to_dict()["session_id"] == "dev-phone-1"
+
+
+def test_sort_sensor_prefixes_longest_match_first() -> None:
+    prefixes = [
+        ("binary_sensor.camera_street_", "camera_street"),
+        ("binary_sensor.street_", "camera_street"),
+        ("binary_sensor.camera_street_pole_", "camera_street_pole"),
+        ("binary_sensor.street_pole_", "camera_street_pole"),
+    ]
+    ordered = cameras.sort_sensor_prefixes(prefixes)
+    assert ordered[0][0] == "binary_sensor.camera_street_pole_"
+    assert ordered[0][1] == "camera_street_pole"
+
+    matched_cid = next(
+        cid
+        for pref, cid in ordered
+        if "binary_sensor.camera_street_pole_motion".startswith(pref)
+    )
+    assert matched_cid == "camera_street_pole"
+
+
+def test_camera_actions_include_cast_and_focus_and_watchdog() -> None:
+    assert const.CAM_ACT_FOCUS_CAMERA in const.ALL_CAMERA_ACTIONS
+    assert const.CAM_ACT_CAST_TO_TV in const.ALL_CAMERA_ACTIONS
+    assert const.PTZ_MANUAL_WATCHDOG_SECONDS >= 4.0
+
+
+def test_encode_decode_snapshot_frame() -> None:
+    jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF"
+    pkt = cameras.encode_snapshot_frame("camera_aquarium", jpeg)
+    cid, out = cameras.decode_snapshot_frame(pkt)
+    assert cid == "camera_aquarium"
+    assert out == jpeg
+
+    for bad in (b"", b"\x00", b"\x10abc"):
+        raised = False
+        try:
+            cameras.decode_snapshot_frame(bad)
+        except ValueError:
+            raised = True
+        assert raised
+
+
+def _load_camera_manager():
+    """Load camera_manager with lightweight Home Assistant stubs for offline unit tests."""
+    import asyncio as _asyncio
+
+    stubs: dict[str, types.ModuleType] = {}
+
+    def _ensure_mod(name: str, attrs: dict | None = None) -> types.ModuleType:
+        if name in sys.modules:
+            return sys.modules[name]
+        mod = types.ModuleType(name)
+        if attrs:
+            for k, v in attrs.items():
+                setattr(mod, k, v)
+        sys.modules[name] = mod
+        stubs[name] = mod
+        return mod
+
+    if "aiohttp" not in sys.modules:
+        class _DummyTimeout:
+            def __init__(self, total=None):
+                self.total = total
+
+        _ensure_mod("aiohttp", {"ClientTimeout": _DummyTimeout})
+
+    if "homeassistant" not in sys.modules:
+        _ensure_mod("homeassistant")
+    _ensure_mod("homeassistant.config_entries", {"ConfigEntry": object})
+    _ensure_mod(
+        "homeassistant.core",
+        {"Event": object, "HomeAssistant": object, "callback": lambda fn: fn},
+    )
+    _ensure_mod("homeassistant.helpers")
+    _ensure_mod("homeassistant.helpers.aiohttp_client", {"async_get_clientsession": lambda hass: None})
+    _ensure_mod("homeassistant.helpers.event", {"async_track_state_change_event": lambda *a, **kw: (lambda: None)})
+
+    class _NoUrl(Exception):
+        pass
+
+    _ensure_mod(
+        "homeassistant.helpers.network",
+        {"NoURLAvailableError": _NoUrl, "get_url": lambda *a, **kw: "http://127.0.0.1:8123"},
+    )
+    _load_submodule("adapters")
+    _load_submodule("templates")
+    _load_submodule("router")
+    _load_submodule("discovery")
+    cm = _load_submodule("camera_manager")
+    assert hasattr(cm, "AliceCameraManager")
+    return cm, _asyncio
+
+
+def test_async_dismiss_tv_viewer_only_targets_connected_tv_session() -> None:
+    cm, asyncio = _load_camera_manager()
+
+    async def _run() -> None:
+        bg_calls: list[str] = []
+
+        class _FakeStates:
+            @staticmethod
+            def get(_eid):
+                return None
+
+        class _FakeHass:
+            states = _FakeStates()
+
+            def async_create_background_task(self, coro, *, name: str):
+                bg_calls.append(name)
+                return asyncio.create_task(coro)
+
+            def async_create_task(self, coro):
+                return asyncio.create_task(coro)
+
+        entry = types.SimpleNamespace(options={const.CONF_CAMERAS_ENABLED: True})
+
+        async def _noop(*_a, **_kw):
+            return None
+
+        mgr = cm.AliceCameraManager(
+            _FakeHass(),
+            entry,
+            wake_fn=_noop,
+            announce_fn=_noop,
+            manual_bindings_fn=lambda *_a: {},
+        )
+
+        # No TV client connected yet
+        assert await mgr.async_dismiss_tv_viewer("gostinaia") is False
+
+        # Connect a separate browser session — TV viewer should still report False
+        dev_client = mgr.subscribe_ws("gostinaia", session_id="dev-abc123")
+        assert await mgr.async_dismiss_tv_viewer("gostinaia") is False
+        assert dev_client.ctrl_q.empty()
+
+        # Connect the TV session and put it in fullscreen PTZ mode
+        tv_client = mgr.subscribe_ws("gostinaia", session_id="tv:gostinaia")
+        tv_state = mgr.get_session_state("tv:gostinaia", "gostinaia")
+        tv_state.mode = "fullscreen"
+        tv_state.ptz_mode = True
+
+        assert await mgr.async_dismiss_tv_viewer("gostinaia") is True
+        assert tv_state.mode == "grid"
+        assert tv_state.ptz_mode is False
+        assert dev_client.ctrl_q.empty()
+
+        msg = tv_client.ctrl_q.get_nowait()
+        assert msg == {
+            "type": "close",
+            "payload": {"area_id": "gostinaia", "session_id": "tv:gostinaia"},
+        }
+
+        mgr.unsubscribe_ws(dev_client)
+        mgr.unsubscribe_ws(tv_client)
+        await mgr.async_stop()
+        assert bg_calls == []
+
+    asyncio.run(_run())
+
+
+def test_background_tasks_use_async_create_background_task() -> None:
+    cm, asyncio = _load_camera_manager()
+
+    async def _run() -> None:
+        bg_calls: list[str] = []
+        fg_calls: int = 0
+
+        class _FakeStates:
+            @staticmethod
+            def get(_eid):
+                return None
+
+        class _FakeHass:
+            states = _FakeStates()
+
+            def async_create_background_task(self, coro, *, name: str):
+                bg_calls.append(name)
+                return asyncio.create_task(coro)
+
+            def async_create_task(self, coro):
+                nonlocal fg_calls
+                fg_calls += 1
+                return asyncio.create_task(coro)
+
+        entry = types.SimpleNamespace(options={const.CONF_CAMERAS_ENABLED: True})
+
+        async def _noop(*_a, **_kw):
+            return None
+
+        mgr = cm.AliceCameraManager(
+            _FakeHass(),
+            entry,
+            wake_fn=_noop,
+            announce_fn=_noop,
+            manual_bindings_fn=lambda *_a: {},
+        )
+        mgr._cameras = cameras.parse_frigate_cameras(SAMPLE_FRIGATE_CONFIG, SAMPLE_PTZ_INFO)
+        mgr._all_cameras = list(mgr._cameras)
+
+        cl = mgr.subscribe_ws("gostinaia", session_id="tv:gostinaia")
+        mgr.set_ws_snapshot_cameras(cl, ["camera_hall"])
+
+        assert "alice_tv_control_snapshot_hub" in bg_calls
+        assert fg_calls == 0
+
+        mgr.unsubscribe_ws(cl)
+        await mgr.async_stop()
+
+    asyncio.run(_run())
+
+
+
+
+

@@ -28,6 +28,7 @@ from .adapters import (
     build_service_calls,
     build_shuffle_off_call,
     build_speaker_seek_call,
+    build_transfer_home_calls,
     build_transfer_music_calls,
     build_transfer_wake_calls,
     collect_target_wol_macs,
@@ -44,10 +45,12 @@ from .const import (
     CMD_TRANSFER_MUSIC,
     CONF_ALLOW_BARE_POWER_INTENTS,
     CONF_AUTO_BIND_BY_AREA,
+    CONF_CAMERAS_ENABLED,
     CONF_CLOUD_SEEK_DELAY,
     CONF_DEVICE_ALIASES,
     CONF_ENABLED_COMMANDS,
     CONF_FALLBACK_AREA_ID,
+    CONF_GO_HOME_ON_TRANSFER,
     CONF_HANDOFF_ROOMS,
     CONF_INTENTS_FILE,
     CONF_KINOPOISK_ACTIVITY,
@@ -58,13 +61,21 @@ from .const import (
     CONF_MY_WAVE_URI,
     CONF_PULL_SOURCE_ROOMS,
     CONF_TRANSFER_RADIO_MODE,
+    CONF_VOICE_HELP_ENABLED,
     CONF_VOLUME_STEPS,
     CONF_WAKE_TV_ON_TRANSFER,
     CONF_WOL_MACS,
     CONF_YOUTUBE_ACTIVITY,
+    ALL_CAMERA_ACTIONS,
+    DATA_CAMERA_MANAGER,
+    DATA_PANEL_REGISTERED,
+    DATA_SKIP_NEXT_RELOAD,
+    DATA_VIEWS_REGISTERED,
+    DEFAULT_CAMERAS_ENABLED,
     DEFAULT_CLOUD_SEEK_DELAY,
     DEFAULT_DEVICE_ALIASES,
     DEFAULT_ENABLED_COMMANDS,
+    DEFAULT_GO_HOME_ON_TRANSFER,
     DEFAULT_INTENTS_FILE,
     DEFAULT_KINOPOISK_ACTIVITY,
     DEFAULT_MA_WAVE_URI,
@@ -72,25 +83,42 @@ from .const import (
     DEFAULT_MY_WAVE_URI,
     DEFAULT_TRANSFER_RADIO_MODE,
     DEFAULT_TV_WAKE_WAIT_SECONDS,
+    DEFAULT_VOICE_HELP_ENABLED,
     DEFAULT_VOLUME_STEPS,
     DEFAULT_WAKE_TV_ON_TRANSFER,
     DEFAULT_WOL_WAIT_SECONDS,
     DEFAULT_YOUTUBE_ACTIVITY,
     DOMAIN,
     EVENT_YANDEX_INTENT,
+    HELP_COMMANDS,
+    PANEL_URL_PATH,
     PLATFORM_MUSIC_ASSISTANT,
+    SERVICE_CAMERA_ACTION,
     SERVICE_EXECUTE_COMMAND,
     SERVICE_EXPORT_INTENTS,
+    SERVICE_GET_VOICE_HELP,
     SERVICE_SYNC_INTENTS,
     WAVE_MODE_TV_APP,
 )
+from .camera_manager import AliceCameraManager
+from .camera_views import register_camera_views
+from .cameras import match_camera_voice_command
 from .discovery import AreaMediaDiscovery, build_target_tv_from_entity, discover_room_media
+from .voice_help import (
+    HELP_CAT_ALL,
+    HELP_COMMAND_CATEGORY,
+    VALID_HELP_CATEGORIES,
+    VoiceHelpCatalog,
+    build_voice_help_catalog,
+    extract_external_yandex_intents,
+)
 from .router import (
     RoomHandoffMatch,
     match_command,
     match_room_handoff,
     merge_yandex_intents_yaml,
     render_yandex_intents_block,
+    resolve_enabled_commands,
     resolve_target_tv,
 )
 from .templates import decline_room_name
@@ -212,55 +240,99 @@ async def _async_wake_tv_if_needed(
                 break
 
 
+async def _async_dismiss_tv_cameras_if_open(
+    hass: HomeAssistant, area_id: str | None, *, wait_seconds: float = 0.35
+) -> bool:
+    """Close active TV camera viewer in `area_id` before music/app playback."""
+    mgr = _get_camera_manager(hass)
+    if not mgr or not mgr.enabled or not area_id:
+        return False
+    closed = await mgr.async_dismiss_tv_viewer(area_id)
+    if closed:
+        _LOGGER.info(
+            "alice_tv_control: dismissed TV cameras viewer in area '%s' before media handoff",
+            area_id,
+        )
+        if wait_seconds > 0:
+            await asyncio.sleep(wait_seconds)
+    return closed
+
+
 async def _async_power_on_tv_for_transfer(
     hass: HomeAssistant,
     entry: ConfigEntry,
     target: TargetTV,
 ) -> None:
-    """Wake target TV (WoL + power_on/HDMI-CEC) before handing off audio via AirPlay/MA."""
+    """Wake target TV and optionally send HOME to dismiss any foreground app before handoff."""
+    go_home = bool(entry.options.get(CONF_GO_HOME_ON_TRANSFER, DEFAULT_GO_HOME_ON_TRANSFER))
+    home_specs = build_transfer_home_calls(target) if go_home else []
+
+    if go_home:
+        await _async_dismiss_tv_cameras_if_open(
+            hass, target.area_id, wait_seconds=0.0 if home_specs else 0.35
+        )
     await _async_wake_tv_if_needed(hass, entry, target, CMD_TRANSFER_MUSIC)
-    if not bool(entry.options.get(CONF_WAKE_TV_ON_TRANSFER, DEFAULT_WAKE_TV_ON_TRANSFER)):
-        return
 
     probe_entity = target.remote_entity_id or target.entity_id
-    st = hass.states.get(probe_entity)
-    is_on = bool(st is not None and st.state == "on")
-    specs = build_transfer_wake_calls(target, is_currently_on=is_on)
-    if not specs:
-        return
-
-    _LOGGER.info(
-        "alice_tv_control: waking TV %s [%s, is_on=%s] before music transfer",
-        probe_entity,
-        target.platform,
-        is_on,
-    )
-    for spec in specs:
-        try:
-            await hass.services.async_call(
-                spec.domain,
-                spec.service,
-                service_data=spec.data or None,
-                target=spec.target or None,
-                blocking=True,
-            )
-        except Exception as err:  # noqa: BLE001
-            _LOGGER.warning(
-                "alice_tv_control: failed to wake TV %s (%s.%s): %s",
+    if bool(entry.options.get(CONF_WAKE_TV_ON_TRANSFER, DEFAULT_WAKE_TV_ON_TRANSFER)):
+        st = hass.states.get(probe_entity)
+        is_on = bool(st is not None and st.state == "on")
+        specs = build_transfer_wake_calls(target, is_currently_on=is_on)
+        if specs:
+            _LOGGER.info(
+                "alice_tv_control: waking TV %s [%s, is_on=%s] before music transfer",
                 probe_entity,
-                spec.domain,
-                spec.service,
-                err,
+                target.platform,
+                is_on,
             )
+            for spec in specs:
+                try:
+                    await hass.services.async_call(
+                        spec.domain,
+                        spec.service,
+                        service_data=spec.data or None,
+                        target=spec.target or None,
+                        blocking=True,
+                    )
+                except Exception as err:  # noqa: BLE001
+                    _LOGGER.warning(
+                        "alice_tv_control: failed to wake TV %s (%s.%s): %s",
+                        probe_entity,
+                        spec.domain,
+                        spec.service,
+                        err,
+                    )
 
-    if not is_on:
-        deadline = hass.loop.time() + DEFAULT_TV_WAKE_WAIT_SECONDS
-        while hass.loop.time() < deadline:
-            cur = hass.states.get(probe_entity)
-            if cur is not None and cur.state == "on":
-                break
-            await asyncio.sleep(0.25)
-        await asyncio.sleep(0.5)
+            if not is_on:
+                deadline = hass.loop.time() + DEFAULT_TV_WAKE_WAIT_SECONDS
+                while hass.loop.time() < deadline:
+                    cur = hass.states.get(probe_entity)
+                    if cur is not None and cur.state == "on":
+                        break
+                    await asyncio.sleep(0.25)
+                await asyncio.sleep(0.5)
+
+    if home_specs:
+        _LOGGER.info(
+            "alice_tv_control: sending HOME to %s before music transfer",
+            probe_entity,
+        )
+        for spec in home_specs:
+            try:
+                await hass.services.async_call(
+                    spec.domain,
+                    spec.service,
+                    service_data=spec.data or None,
+                    target=spec.target or None,
+                    blocking=True,
+                )
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning(
+                    "alice_tv_control: failed to send HOME to %s: %s",
+                    probe_entity,
+                    err,
+                )
+        await asyncio.sleep(0.35)
 
 
 async def _execute_specs(hass: HomeAssistant, specs: list[ServiceCallSpec]) -> None:
@@ -282,14 +354,8 @@ async def _async_announce_on_speaker(
         return
     await asyncio.sleep(0.9)
 
-    povtori_state = hass.states.get("input_text.yandex_tts_povtori_za_mnoy")
-    povtori_players = {
-        p.strip()
-        for p in (povtori_state.state if povtori_state else "").replace("\n", ",").split(",")
-        if p.strip()
-    }
     try:
-        if speaker_entity_id in povtori_players:
+        if _speaker_uses_povtori(hass, speaker_entity_id):
             short_msg = message[:80].rstrip(" ,;:-")
             await hass.services.async_call(
                 "media_player",
@@ -896,9 +962,70 @@ async def _async_handle_room_handoff(
     if match.target_kind == "tv":
         if dest_bucket.primary_tv:
             await _async_power_on_tv_for_transfer(hass, entry, dest_bucket.primary_tv)
+        else:
+            await _async_dismiss_tv_cameras_if_open(hass, match.area_id)
         await _async_handoff_to_ma_player(hass, entry, source_track, dest_entity)
     else:
         await _async_handoff_to_speaker(hass, entry, source_track, dest_entity)
+
+
+def _read_external_intents_sync(file_path: Path) -> list[tuple[str, tuple[str, ...]]]:
+    if not file_path.exists():
+        return []
+    return extract_external_yandex_intents(file_path.read_text(encoding="utf-8"))
+
+
+async def _async_build_voice_help(
+    hass: HomeAssistant,
+    entry: ConfigEntry | None,
+    cam_manager: AliceCameraManager | None,
+) -> VoiceHelpCatalog:
+    opts = entry.options if entry else {}
+    enabled = resolve_enabled_commands(
+        opts.get(CONF_ENABLED_COMMANDS),
+        voice_help_enabled=bool(opts.get(CONF_VOICE_HELP_ENABLED, DEFAULT_VOICE_HELP_ENABLED)),
+    )
+    aliases = opts.get(CONF_DEVICE_ALIASES, DEFAULT_DEVICE_ALIASES)
+    bare_power = bool(opts.get(CONF_ALLOW_BARE_POWER_INTENTS, False))
+    areas = discover_room_media(hass)
+    handoff_specs = _get_handoff_room_specs(areas, entry) if entry else []
+
+    rel_path = opts.get(CONF_INTENTS_FILE) or DEFAULT_INTENTS_FILE
+    intents_path = Path(hass.config.path(str(rel_path)))
+    external_intents = await hass.async_add_executor_job(_read_external_intents_sync, intents_path)
+
+    cam_enabled = bool(
+        (cam_manager and cam_manager.enabled)
+        or opts.get(CONF_CAMERAS_ENABLED, DEFAULT_CAMERAS_ENABLED)
+    )
+    cam_records = []
+    cam_scenarios = []
+    if cam_manager and cam_enabled:
+        cam_records = list(cam_manager._cameras)
+        cam_scenarios = await cam_manager.async_get_scenarios()
+
+    return build_voice_help_catalog(
+        enabled_commands=enabled,
+        device_aliases=aliases,
+        allow_bare_power_intents=bare_power,
+        handoff_rooms=handoff_specs,
+        cameras_enabled=cam_enabled,
+        cameras=cam_records,
+        camera_scenarios=cam_scenarios,
+        external_intents=external_intents,
+    )
+
+
+def _speaker_uses_povtori(hass: HomeAssistant, speaker_entity_id: str | None) -> bool:
+    if not speaker_entity_id:
+        return False
+    povtori_state = hass.states.get("input_text.yandex_tts_povtori_za_mnoy")
+    povtori_players = {
+        p.strip()
+        for p in (povtori_state.state if povtori_state else "").replace("\n", ",").split(",")
+        if p.strip()
+    }
+    return speaker_entity_id in povtori_players
 
 
 async def _async_dispatch_command(
@@ -912,6 +1039,18 @@ async def _async_dispatch_command(
     """Resolve target TV/MA player for the room and execute the requested command."""
     areas = discover_room_media(hass)
     eff_area = area_id or _speaker_area_id(hass, speaker_entity_id)
+
+    if command in HELP_COMMANDS:
+        dest_speaker = speaker_entity_id
+        if not dest_speaker and eff_area and eff_area in areas:
+            dest_speaker = _pick_best_room_speaker(hass, areas[eff_area])
+        if not dest_speaker:
+            return
+        cat_id = HELP_COMMAND_CATEGORY.get(command, HELP_CAT_ALL)
+        catalog = await _async_build_voice_help(hass, entry, _get_camera_manager(hass))
+        msg = catalog.spoken_for(cat_id, short=_speaker_uses_povtori(hass, dest_speaker))
+        hass.async_create_task(_async_announce_on_speaker(hass, dest_speaker, msg))
+        return
 
     # Pull music here ("Перекинь музыку сюда") works even in rooms without a TV!
     if command == CMD_PULL_MUSIC_HERE:
@@ -1021,6 +1160,9 @@ async def _async_dispatch_command(
         await _async_handoff_to_speaker(hass, entry, ma_track, target_speaker)
         return
 
+    if command in (CMD_MY_WAVE, CMD_APP_KINOPOISK, CMD_APP_YOUTUBE):
+        await _async_dismiss_tv_cameras_if_open(hass, target.area_id or eff_area)
+
     await _async_wake_tv_if_needed(hass, entry, target, command)
 
     prefer_ma = _should_prefer_ma_transport(hass, target, command)
@@ -1042,6 +1184,14 @@ async def _async_dispatch_command(
     await _execute_specs(hass, specs)
 
 
+def _build_manual_bindings(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, TargetTV]:
+    raw_manual: dict[str, str] = entry.options.get(CONF_MANUAL_BINDINGS) or {}
+    return {
+        key: build_target_tv_from_entity(hass, tv_eid)
+        for key, tv_eid in raw_manual.items()
+    }
+
+
 def _write_merged_intents(file_path: Path, block: str) -> str:
     file_path.parent.mkdir(parents=True, exist_ok=True)
     existing = file_path.read_text(encoding="utf-8") if file_path.exists() else ""
@@ -1050,15 +1200,79 @@ def _write_merged_intents(file_path: Path, block: str) -> str:
     return merged
 
 
+async def _async_sync_sidebar_panel(hass: HomeAssistant, enabled: bool) -> None:
+    """Register or remove the built-in Home Assistant sidebar panel for TV Cameras."""
+    try:
+        from homeassistant.components import frontend
+    except ImportError:
+        return
+
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    if enabled:
+        try:
+            frontend.async_register_built_in_panel(
+                hass,
+                component_name="iframe",
+                sidebar_title="Камеры ТВ",
+                sidebar_icon="mdi:cctv",
+                frontend_url_path=PANEL_URL_PATH,
+                config={"url": "/api/alice_tv_control/tv?panel=1"},
+                require_admin=False,
+                update=True,
+            )
+            domain_data[DATA_PANEL_REGISTERED] = True
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Failed to register sidebar panel %s: %s", PANEL_URL_PATH, err)
+    elif domain_data.pop(DATA_PANEL_REGISTERED, False):
+        try:
+            frontend.async_remove_panel(hass, PANEL_URL_PATH, warn_if_unknown=False)
+        except TypeError:
+            try:
+                frontend.async_remove_panel(hass, PANEL_URL_PATH)
+            except Exception:  # noqa: BLE001
+                pass
+        except Exception:  # noqa: BLE001
+            pass
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Alice TV Control from a config entry."""
-    hass.data.setdefault(DOMAIN, {})
-    hass.data[DOMAIN][entry.entry_id] = entry
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    domain_data[entry.entry_id] = entry
+
+    if not domain_data.get(DATA_VIEWS_REGISTERED):
+        register_camera_views(hass)
+        domain_data[DATA_VIEWS_REGISTERED] = True
+
+    async def _help_catalog_dict() -> dict[str, Any]:
+        catalog = await _async_build_voice_help(hass, entry, _get_camera_manager(hass))
+        return catalog.to_dict(HELP_CAT_ALL)
+
+    cam_manager = AliceCameraManager(
+        hass,
+        entry,
+        wake_fn=_async_wake_tv_if_needed,
+        announce_fn=_async_announce_on_speaker,
+        manual_bindings_fn=_build_manual_bindings,
+        panel_sync_fn=lambda enabled: _async_sync_sidebar_panel(hass, enabled),
+        help_catalog_fn=_help_catalog_dict,
+    )
+    domain_data[DATA_CAMERA_MANAGER] = cam_manager
+    if cam_manager.enabled:
+        await cam_manager.async_start()
+    await _async_sync_sidebar_panel(
+        hass, cam_manager.enabled and cam_manager.sidebar_panel_enabled
+    )
 
     async def _handle_yandex_intent(event: Event) -> None:
         text = str(event.data.get("text") or "")
         speaker_id = event.data.get("entity_id")
-        enabled = entry.options.get(CONF_ENABLED_COMMANDS, DEFAULT_ENABLED_COMMANDS)
+        enabled = resolve_enabled_commands(
+            entry.options.get(CONF_ENABLED_COMMANDS),
+            voice_help_enabled=bool(
+                entry.options.get(CONF_VOICE_HELP_ENABLED, DEFAULT_VOICE_HELP_ENABLED)
+            ),
+        )
         aliases = entry.options.get(CONF_DEVICE_ALIASES, DEFAULT_DEVICE_ALIASES)
         bare_power = bool(entry.options.get(CONF_ALLOW_BARE_POWER_INTENTS, False))
 
@@ -1076,6 +1290,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 speaker_entity_id=speaker_id,
             )
             return
+
+        # Check camera & PTZ voice commands when cameras module is enabled
+        if cam_manager.enabled:
+            cam_scenarios = await cam_manager.async_get_scenarios()
+            cam_cmd = match_camera_voice_command(text, cam_scenarios)
+            if cam_cmd:
+                eff_area = _speaker_area_id(hass, speaker_id)
+                await cam_manager.async_execute_action(
+                    action=cam_cmd.action,
+                    area_id=eff_area,
+                    camera_id=cam_cmd.camera_id,
+                    argument=cam_cmd.argument,
+                    speaker_entity_id=speaker_id,
+                    from_voice=True,
+                )
+                return
 
         # Check dynamic cross-room push/pull phrases
         areas = discover_room_media(hass)
@@ -1100,23 +1330,45 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    if hass.data.get(DOMAIN, {}).pop(DATA_SKIP_NEXT_RELOAD, False):
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
-    entries = hass.data.get(DOMAIN, {})
-    entries.pop(entry.entry_id, None)
-    if not entries:
-        for svc in (SERVICE_EXECUTE_COMMAND, SERVICE_EXPORT_INTENTS, SERVICE_SYNC_INTENTS):
+    domain_data = hass.data.get(DOMAIN, {})
+    domain_data.pop(entry.entry_id, None)
+    mgr = domain_data.pop(DATA_CAMERA_MANAGER, None)
+    if isinstance(mgr, AliceCameraManager):
+        await mgr.async_stop()
+    await _async_sync_sidebar_panel(hass, False)
+
+    has_entries = any(isinstance(v, ConfigEntry) for v in domain_data.values())
+    if not has_entries:
+        for svc in (
+            SERVICE_EXECUTE_COMMAND,
+            SERVICE_EXPORT_INTENTS,
+            SERVICE_SYNC_INTENTS,
+            SERVICE_CAMERA_ACTION,
+            SERVICE_GET_VOICE_HELP,
+        ):
             if hass.services.has_service(DOMAIN, svc):
                 hass.services.async_remove(DOMAIN, svc)
     return True
 
 
 def _get_active_entry(hass: HomeAssistant) -> ConfigEntry | None:
-    entries: dict[str, ConfigEntry] = hass.data.get(DOMAIN, {})
-    return next(iter(entries.values()), None)
+    domain_data = hass.data.get(DOMAIN, {})
+    for val in domain_data.values():
+        if isinstance(val, ConfigEntry):
+            return val
+    return None
+
+
+def _get_camera_manager(hass: HomeAssistant) -> AliceCameraManager | None:
+    mgr = hass.data.get(DOMAIN, {}).get(DATA_CAMERA_MANAGER)
+    return mgr if isinstance(mgr, AliceCameraManager) else None
 
 
 def _register_services(hass: HomeAssistant) -> None:
@@ -1135,12 +1387,28 @@ def _register_services(hass: HomeAssistant) -> None:
             area_id=call.data.get("area_id"),
         )
 
-    async def _svc_export(call: ServiceCall) -> dict[str, Any]:
-        entry = _get_active_entry(hass)
-        enabled = (
-            entry.options.get(CONF_ENABLED_COMMANDS, DEFAULT_ENABLED_COMMANDS)
-            if entry
-            else DEFAULT_ENABLED_COMMANDS
+    async def _svc_camera_action(call: ServiceCall) -> dict[str, Any]:
+        mgr = _get_camera_manager(hass)
+        if not mgr or not mgr.enabled:
+            return {"ok": False, "error": "cameras_disabled"}
+        return await mgr.async_execute_action(
+            action=call.data["action"],
+            area_id=call.data.get("area_id"),
+            camera_id=call.data.get("camera_id"),
+            argument=call.data.get("argument"),
+            speaker_entity_id=call.data.get("speaker_entity_id"),
+            from_voice=bool(call.data.get("from_voice", False)),
+            timed_ptz=bool(call.data.get("timed", True)),
+        )
+
+    async def _build_intents_payload(entry: ConfigEntry | None) -> tuple[str, int, int, int]:
+        enabled = resolve_enabled_commands(
+            entry.options.get(CONF_ENABLED_COMMANDS) if entry else None,
+            voice_help_enabled=bool(
+                entry.options.get(CONF_VOICE_HELP_ENABLED, DEFAULT_VOICE_HELP_ENABLED)
+                if entry
+                else DEFAULT_VOICE_HELP_ENABLED
+            ),
         )
         aliases = (
             entry.options.get(CONF_DEVICE_ALIASES, DEFAULT_DEVICE_ALIASES)
@@ -1152,47 +1420,45 @@ def _register_services(hass: HomeAssistant) -> None:
         )
         areas = discover_room_media(hass)
         handoff_specs = _get_handoff_room_specs(areas, entry)
+
+        extra_cam_scenarios: list[tuple[str, tuple[str, ...]]] = []
+        mgr = _get_camera_manager(hass)
+        if mgr and (
+            mgr.enabled
+            or (entry and entry.options.get(CONF_CAMERAS_ENABLED, DEFAULT_CAMERAS_ENABLED))
+        ):
+            await mgr.async_refresh_cameras(force=True)
+            cam_scenarios = await mgr.async_get_scenarios()
+            extra_cam_scenarios = [(sc.primary, sc.extra) for sc in cam_scenarios]
+
         block = render_yandex_intents_block(
             enabled_commands=enabled,
             device_aliases=aliases,
             handoff_rooms=handoff_specs,
+            extra_scenarios=extra_cam_scenarios,
             allow_bare_power_intents=bare_power,
         )
+        return block, len(enabled), len(handoff_specs), len(extra_cam_scenarios)
+
+    async def _svc_export(call: ServiceCall) -> dict[str, Any]:
+        entry = _get_active_entry(hass)
+        block, cmd_cnt, handoff_cnt, cam_cnt = await _build_intents_payload(entry)
         return {
             "yaml_block": block,
-            "commands_count": len(enabled),
-            "handoff_rooms_count": len(handoff_specs),
+            "commands_count": cmd_cnt,
+            "handoff_rooms_count": handoff_cnt,
+            "camera_scenarios_count": cam_cnt,
         }
 
     async def _svc_sync(call: ServiceCall) -> dict[str, Any]:
         entry = _get_active_entry(hass)
-        enabled = (
-            entry.options.get(CONF_ENABLED_COMMANDS, DEFAULT_ENABLED_COMMANDS)
-            if entry
-            else DEFAULT_ENABLED_COMMANDS
-        )
         rel_path = (
             call.data.get("intents_file")
             or (entry.options.get(CONF_INTENTS_FILE) if entry else None)
             or DEFAULT_INTENTS_FILE
         )
-        aliases = (
-            entry.options.get(CONF_DEVICE_ALIASES, DEFAULT_DEVICE_ALIASES)
-            if entry
-            else DEFAULT_DEVICE_ALIASES
-        )
-        bare_power = bool(
-            entry.options.get(CONF_ALLOW_BARE_POWER_INTENTS, False) if entry else False
-        )
-        areas = discover_room_media(hass)
-        handoff_specs = _get_handoff_room_specs(areas, entry)
         full_path = Path(hass.config.path(rel_path))
-        block = render_yandex_intents_block(
-            enabled_commands=enabled,
-            device_aliases=aliases,
-            handoff_rooms=handoff_specs,
-            allow_bare_power_intents=bare_power,
-        )
+        block, cmd_cnt, handoff_cnt, cam_cnt = await _build_intents_payload(entry)
         await hass.async_add_executor_job(_write_merged_intents, full_path, block)
 
         reloaded = False
@@ -1203,10 +1469,21 @@ def _register_services(hass: HomeAssistant) -> None:
             await hass.services.async_call("yandex_station_intents", "sync", blocking=False)
         return {
             "file": str(full_path),
-            "commands_count": len(enabled),
-            "handoff_rooms_count": len(handoff_specs),
+            "commands_count": cmd_cnt,
+            "handoff_rooms_count": handoff_cnt,
+            "camera_scenarios_count": cam_cnt,
             "reloaded": reloaded,
         }
+
+    async def _svc_get_voice_help(call: ServiceCall) -> dict[str, Any]:
+        entry = _get_active_entry(hass)
+        cat = str(call.data.get("category") or HELP_CAT_ALL)
+        catalog = await _async_build_voice_help(hass, entry, _get_camera_manager(hass))
+        speaker_id = call.data.get("speaker_entity_id")
+        if speaker_id:
+            msg = catalog.spoken_for(cat, short=_speaker_uses_povtori(hass, str(speaker_id)))
+            hass.async_create_task(_async_announce_on_speaker(hass, str(speaker_id), msg))
+        return catalog.to_dict(cat)
 
     hass.services.async_register(
         DOMAIN,
@@ -1222,6 +1499,23 @@ def _register_services(hass: HomeAssistant) -> None:
     )
     hass.services.async_register(
         DOMAIN,
+        SERVICE_CAMERA_ACTION,
+        _svc_camera_action,
+        schema=vol.Schema(
+            {
+                vol.Required("action"): vol.In(ALL_CAMERA_ACTIONS),
+                vol.Optional("area_id"): str,
+                vol.Optional("camera_id"): str,
+                vol.Optional("argument"): str,
+                vol.Optional("speaker_entity_id"): str,
+                vol.Optional("from_voice", default=False): bool,
+                vol.Optional("timed", default=True): bool,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
         SERVICE_EXPORT_INTENTS,
         _svc_export,
         supports_response=SupportsResponse.ONLY,
@@ -1231,5 +1525,17 @@ def _register_services(hass: HomeAssistant) -> None:
         SERVICE_SYNC_INTENTS,
         _svc_sync,
         schema=vol.Schema({vol.Optional("intents_file"): str}),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GET_VOICE_HELP,
+        _svc_get_voice_help,
+        schema=vol.Schema(
+            {
+                vol.Optional("category", default=HELP_CAT_ALL): vol.In(VALID_HELP_CATEGORIES),
+                vol.Optional("speaker_entity_id"): str,
+            }
+        ),
         supports_response=SupportsResponse.OPTIONAL,
     )
