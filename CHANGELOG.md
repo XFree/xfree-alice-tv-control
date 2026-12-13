@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.1] - 2026-12-13
+
+- **Постоянная подпись Android TV APK и `versionCode`:** CI теперь подписывает релизный APK постоянным ключом из `ANDROID_KEYSTORE_BASE64`, а `versionCode` / `versionName` автоматически вычисляются из тега релиза (`v0.7.1` → `701`).
+- **QR-код и прямая ссылка на APK в настройках:** в настройки Frigate (Options Flow) и в диалог установки ТВ-интерфейса добавлены прямая ссылка на GitHub Release APK и локальный SVG QR-код (`GET /api/alice_tv_control/apk_qr.svg`).
+- **Ссылки репозитория:** актуальные URL `XFree/xfree-alice-tv-control` в `manifest.json` и настройках интеграции.
+
 ## v0.7.0
 
 - **Единый режим 1-поточной GPU Мозаики:** интеграция переведена на 2 понятных режима — **`mosaic`** (1 поток со всех камер с аппаратным декодером через [`xfree-frigate-mosaic-proxy`](https://github.com/XFree/xfree-frigate-mosaic-proxy)) и **`snapshots`** (лёгкий фолбэк без прокси или при его недоступности).
