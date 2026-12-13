@@ -17,10 +17,10 @@
   "dependencies": [
     "http"
   ],
-  "documentation": "https://github.com/XFree/alice-tv-control",
+  "documentation": "https://github.com/XFree/xfree-alice-tv-control",
   "integration_type": "service",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/XFree/alice-tv-control/issues",
+  "issue_tracker": "https://github.com/XFree/xfree-alice-tv-control/issues",
   "requirements": [],
   "version": "0.7.0"
 }

@@ -20,10 +20,10 @@
 
 ## Установка через HACS
 
-1. В Home Assistant: **Настройки → HACS → Пользовательские репозитории** → добавьте `https://github.com/XFree/alice-tv-control` (категория **Интеграция**) → **Установить**.
+1. В Home Assistant: **Настройки → HACS → Пользовательские репозитории** → добавьте `https://github.com/XFree/xfree-alice-tv-control` (категория **Интеграция**) → **Установить**.
 2. Перезапустите Home Assistant и настройте **Alice TV Control** (*Настройки → Устройства и службы → Настроить → Камеры Frigate, PTZ и ТВ-клиент*).
 3. При необходимости разверните прокси мозаики ([`xfree-frigate-mosaic-proxy`](https://github.com/XFree/xfree-frigate-mosaic-proxy)) и укажите его адрес в поле **URL Mosaic GPU Proxy**.
-4. Для Android TV скачайте `alice-tv-cameras.apk` со страницы [GitHub Releases](https://github.com/XFree/alice-tv-control/releases/latest) или соберите локально:
+4. Для Android TV скачайте `alice-tv-cameras.apk` со страницы [GitHub Releases](https://github.com/XFree/xfree-alice-tv-control/releases/latest) или соберите локально:
    ```bash
    ./android_tv_app/scripts/build-apk.sh
    ```

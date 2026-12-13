@@ -433,7 +433,7 @@ DEFAULT_CAMERAS_HIDE_DISABLED: Final = True
 DEFAULT_CAMERAS_VOICE_RESPONSES: Final = True
 DEFAULT_CAMERAS_APP_URI: Final = "alicecam://open"
 DEFAULT_CAMERAS_APK_URL: Final = (
-    "https://github.com/XFree/alice-tv-control/releases/latest/download/alice-tv-cameras.apk"
+    "https://github.com/XFree/xfree-alice-tv-control/releases/latest/download/alice-tv-cameras.apk"
 )
 DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH: Final = True
 DEFAULT_CAMERAS_PTZ_STEP_SECONDS: Final = 0.6
