@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 import logging
 from pathlib import Path
@@ -28,6 +28,8 @@ from .cameras import (
     RoomViewerState,
     build_camera_intent_scenarios,
     build_deep_link,
+    derive_frigate_companion_urls,
+    detect_local_lan_ip,
     encode_snapshot_frame,
     format_camera_presets_reply,
     format_camera_voice_reply,
@@ -75,6 +77,7 @@ from .const import (
     CONF_CAMERAS_LIVE_ROTATION_SECONDS,
     CONF_CAMERAS_MAX_LIVE_STREAMS,
     CONF_CAMERAS_MOSAIC_URL,
+    CONF_CAMERAS_PAIRED_DEVICES,
     CONF_CAMERAS_PTZ_CONFIG,
     CONF_CAMERAS_PTZ_STEP_SECONDS,
     CONF_CAMERAS_SIDEBAR_PANEL,
@@ -112,12 +115,66 @@ from .const import (
     PTZ_MANUAL_WATCHDOG_SECONDS,
 )
 from .discovery import discover_room_media
+from .pairing import (
+    AuthResult,
+    PairingStore,
+    PendingTvPairing,
+    authorize_request,
+    build_pair_deep_link,
+)
 from .router import resolve_target_tv
 
 _LOGGER = logging.getLogger(__name__)
 
 _CACHE_TTL_SECONDS = 30.0
 _SESSION_IDLE_TTL_SECONDS = 3600.0
+
+
+def discover_frigate_entry_url(hass: Any) -> str:
+    """Return the first configured Frigate URL from HA's frigate config entries, or ''."""
+    entries_mgr = getattr(hass, "config_entries", None)
+    if entries_mgr is None or not hasattr(entries_mgr, "async_entries"):
+        return ""
+    try:
+        for entry in entries_mgr.async_entries("frigate"):
+            data = getattr(entry, "data", None) or {}
+            raw = str(data.get("url") or "").strip().rstrip("/")
+            if raw.startswith(("http://", "https://")):
+                return raw
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+async def async_probe_mosaic_proxy(
+    hass: Any,
+    candidates: Sequence[str],
+    timeout: float = 1.5,
+) -> str:
+    """Probe candidate mosaic proxy base URLs via `/api/health` and return the first healthy one."""
+    seen: set[str] = set()
+    normalized: list[str] = []
+    for raw in candidates:
+        cand = str(raw or "").strip().rstrip("/")
+        if cand and cand.startswith(("http://", "https://")) and cand not in seen:
+            seen.add(cand)
+            normalized.append(cand)
+    if not normalized:
+        return ""
+    session = async_get_clientsession(hass)
+    client_timeout = aiohttp.ClientTimeout(total=timeout)
+    for cand in normalized:
+        try:
+            async with session.get(
+                f"{cand}/api/health", timeout=client_timeout
+            ) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    if isinstance(data, dict):
+                        return cand
+        except Exception:  # noqa: BLE001
+            continue
+    return ""
 
 
 def _strip_udp_candidates(sdp_text: str) -> str:
@@ -192,10 +249,14 @@ class AliceCameraManager:
         self._ws_clients_by_session: dict[str, set[_WsClient]] = {}
         self._all_ws_clients: set[_WsClient] = set()
         self._snapshot_hub_task: asyncio.Task[None] | None = None
+        self._ptz_dispatch_tasks: dict[str, asyncio.Task[None]] = {}
         self._ptz_stop_tasks: dict[str, asyncio.Task[None]] = {}
+        self._ptz_active_motion: dict[str, tuple[str, str]] = {}
+        self._ptz_extend_requested: set[str] = set()
         self._auto_return_tasks: dict[str, asyncio.Task[None]] = {}
         self._return_deadlines: dict[str, float] = {}
         self._hold_return_by_camera: dict[str, bool] = {}
+        self._ptz_last_broadcast_mono: dict[str, float] = {}
 
         self._activity_signals: dict[str, CameraActivitySignal] = {}
         self._sensor_map: dict[str, tuple[str, str]] = {}
@@ -203,6 +264,7 @@ class AliceCameraManager:
         self._unsub_state_listener: Callable[[], None] | None = None
         self._last_live_by_session: dict[str, tuple[list[str], dict[str, str]]] = {}
         self._focused_camera_by_session: dict[str, str] = {}
+        self.pairing = PairingStore()
 
     @property
     def enabled(self) -> bool:
@@ -210,19 +272,45 @@ class AliceCameraManager:
 
     @property
     def frigate_url(self) -> str:
-        return str(self.entry.options.get(CONF_FRIGATE_URL, DEFAULT_FRIGATE_URL)).strip().rstrip("/")
-
-    @property
-    def go2rtc_url(self) -> str:
-        return str(self.entry.options.get(CONF_GO2RTC_URL, DEFAULT_GO2RTC_URL)).strip().rstrip("/")
-
-    @property
-    def mosaic_url(self) -> str:
-        return (
-            str(self.entry.options.get(CONF_CAMERAS_MOSAIC_URL, DEFAULT_CAMERAS_MOSAIC_URL))
+        configured = (
+            str(self.entry.options.get(CONF_FRIGATE_URL, DEFAULT_FRIGATE_URL))
             .strip()
             .rstrip("/")
         )
+        if configured:
+            return configured
+        return discover_frigate_entry_url(self.hass)
+
+    @property
+    def go2rtc_url(self) -> str:
+        configured = (
+            str(self.entry.options.get(CONF_GO2RTC_URL, DEFAULT_GO2RTC_URL))
+            .strip()
+            .rstrip("/")
+        )
+        if configured:
+            return configured
+        frigate = self.frigate_url
+        return derive_frigate_companion_urls(frigate)[0] if frigate else ""
+
+    @property
+    def mosaic_url(self) -> str:
+        if CONF_CAMERAS_MOSAIC_URL in self.entry.options:
+            return (
+                str(self.entry.options.get(CONF_CAMERAS_MOSAIC_URL) or "")
+                .strip()
+                .rstrip("/")
+            )
+        # Preserve legacy pre-v0.7.0 entries where grid_mode='mosaic' without explicit mosaic_url
+        if (
+            normalize_grid_mode(
+                self.entry.options.get(CONF_CAMERAS_GRID_MODE, DEFAULT_CAMERAS_GRID_MODE)
+            )
+            == GRID_MODE_MOSAIC
+            and self.frigate_url
+        ):
+            return derive_frigate_companion_urls(self.frigate_url)[1]
+        return ""
 
     @property
     def hide_disabled(self) -> bool:
@@ -259,16 +347,103 @@ class AliceCameraManager:
         return str(self.entry.options.get(CONF_CAMERAS_ACCESS_TOKEN) or "").strip()
 
     @property
+    def paired_devices(self) -> dict[str, dict[str, Any]]:
+        raw = self.entry.options.get(CONF_CAMERAS_PAIRED_DEVICES)
+        if not isinstance(raw, Mapping):
+            return {}
+        out: dict[str, dict[str, Any]] = {}
+        for dev_id, rec in raw.items():
+            if isinstance(rec, Mapping):
+                out[str(dev_id)] = dict(rec)
+        return out
+
+    def authorize_http_request(
+        self,
+        remote_ip: str | None,
+        token: str | None,
+        headers: Mapping[str, str] | None = None,
+    ) -> AuthResult:
+        return authorize_request(
+            remote_ip,
+            token,
+            self.access_token,
+            self.paired_devices,
+            allow_lan_no_auth=self.allow_lan_no_auth,
+            headers=headers,
+            panel_session_tokens=self.pairing.active_panel_tokens(),
+        )
+
+    async def async_add_paired_device(
+        self, device_id: str, record: dict[str, Any]
+    ) -> None:
+        new_opts = dict(self.entry.options)
+        devices = dict(self.paired_devices)
+        devices[str(device_id)] = dict(record)
+        new_opts[CONF_CAMERAS_PAIRED_DEVICES] = devices
+        self.hass.data.setdefault(DOMAIN, {})[DATA_SKIP_NEXT_RELOAD] = True
+        self.hass.config_entries.async_update_entry(self.entry, options=new_opts)
+
+    async def async_revoke_paired_device(self, device_id: str) -> bool:
+        devices = dict(self.paired_devices)
+        if str(device_id) not in devices:
+            return False
+        devices.pop(str(device_id), None)
+        new_opts = dict(self.entry.options)
+        new_opts[CONF_CAMERAS_PAIRED_DEVICES] = devices
+        self.hass.data.setdefault(DOMAIN, {})[DATA_SKIP_NEXT_RELOAD] = True
+        self.hass.config_entries.async_update_entry(self.entry, options=new_opts)
+        return True
+
+    async def async_notify_pending_pairing(self, pending: PendingTvPairing) -> None:
+        try:
+            await self.hass.services.async_call(
+                "persistent_notification",
+                "create",
+                service_data={
+                    "notification_id": f"alice_tv_pair_{pending.code_digits}",
+                    "title": f"Alice TV: запрос привязки экрана ({pending.code_display})",
+                    "message": (
+                        f"Устройство **{pending.device_name}** (`{pending.remote_ip or 'LAN'}`) "
+                        f"запрашивает доступ к камерам.\n\n"
+                        f"Код на экране ТВ: **`{pending.code_display}`**\n\n"
+                        "Чтобы подтвердить и назначить комнату: *Настройки → Устройства и службы → "
+                        "Alice TV Control → Настроить → Подключённые экраны и привязка → Подтвердить код с ТВ*."
+                    ),
+                },
+                blocking=False,
+            )
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("Failed to create pairing notification", exc_info=True)
+
+    async def async_dismiss_pairing_notification(self, code_digits: str) -> None:
+        clean = "".join(ch for ch in str(code_digits or "") if ch.isdigit())
+        if not clean:
+            return
+        try:
+            await self.hass.services.async_call(
+                "persistent_notification",
+                "dismiss",
+                service_data={"notification_id": f"alice_tv_pair_{clean}"},
+                blocking=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
+    @property
     def ptz_step_seconds(self) -> float:
         try:
             return max(
-                0.2,
+                0.1,
                 min(
-                    3.0,
-                    float(
-                        self.entry.options.get(
-                            CONF_CAMERAS_PTZ_STEP_SECONDS, DEFAULT_CAMERAS_PTZ_STEP_SECONDS
-                        )
+                    2.0,
+                    round(
+                        float(
+                            self.entry.options.get(
+                                CONF_CAMERAS_PTZ_STEP_SECONDS,
+                                DEFAULT_CAMERAS_PTZ_STEP_SECONDS,
+                            )
+                        ),
+                        2,
                     ),
                 ),
             )
@@ -391,13 +566,17 @@ class AliceCameraManager:
         for aid, bucket in areas.items():
             if bucket.primary_tv and bucket.primary_tv.platform == PLATFORM_ANDROID_TV:
                 return aid
-        return next(iter(areas), "gostinaia")
+        return next(iter(areas), "default")
 
     def get_ha_lan_url(self) -> str:
         try:
             return get_url(self.hass, allow_external=False, allow_cloud=False).rstrip("/")
         except NoURLAvailableError:
-            return "http://192.168.31.30:8123"
+            ip = detect_local_lan_ip()
+            if ip:
+                port = getattr(getattr(self.hass.config, "api", None), "port", None) or 8123
+                return f"http://{ip}:{port}"
+            return "http://homeassistant.local:8123"
 
     def find_local_apk_path(self) -> Path | None:
         www_path = Path(self.hass.config.path("www/alice-tv-cameras.apk"))
@@ -422,9 +601,14 @@ class AliceCameraManager:
         if self._unsub_state_listener:
             self._unsub_state_listener()
             self._unsub_state_listener = None
+        for task in list(self._ptz_dispatch_tasks.values()):
+            task.cancel()
+        self._ptz_dispatch_tasks.clear()
         for task in list(self._ptz_stop_tasks.values()):
             task.cancel()
         self._ptz_stop_tasks.clear()
+        self._ptz_active_motion.clear()
+        self._ptz_extend_requested.clear()
         for task in list(self._auto_return_tasks.values()):
             task.cancel()
         self._auto_return_tasks.clear()
@@ -926,6 +1110,7 @@ class AliceCameraManager:
             "live_grid_cameras": live_grid_cameras,
             "live_reasons": live_reasons,
             "default_fullscreen_quality": self.default_fullscreen_quality,
+            "ptz_step_seconds": self.ptz_step_seconds,
             "mosaic_url": self.mosaic_url,
             "frigate_error": self._last_error,
             "app_apk_available": apk_local,
@@ -1172,6 +1357,7 @@ class AliceCameraManager:
     def _broadcast_camera_ptz(
         self, camera_id: str, *, toast: str | None = None
     ) -> None:
+        self._ptz_last_broadcast_mono[camera_id] = time.monotonic()
         for sid in self._active_session_ids():
             st = self._sessions.get(sid)
             if st and (st.active_camera == camera_id or st.mode == "grid"):
@@ -1179,6 +1365,14 @@ class AliceCameraManager:
                     sid,
                     toast=toast if st.active_camera == camera_id else None,
                 )
+
+    def _broadcast_camera_ptz_throttled(
+        self, camera_id: str, min_interval: float = 1.0
+    ) -> None:
+        now = time.monotonic()
+        last = self._ptz_last_broadcast_mono.get(camera_id, 0.0)
+        if now - last >= min_interval:
+            self._broadcast_camera_ptz(camera_id)
 
     async def _async_call_ptz(
         self, cam: CameraRecord, action: str, argument: str | None = None
@@ -1196,6 +1390,58 @@ class AliceCameraManager:
             blocking=True,
         )
 
+    def _cancel_ptz_dispatch(self, camera_id: str) -> None:
+        task = self._ptz_dispatch_tasks.pop(camera_id, None)
+        if task and not task.done():
+            task.cancel()
+
+    def _dispatch_ptz(
+        self,
+        cam: CameraRecord,
+        action: str,
+        argument: str | None = None,
+        *,
+        stop_after: float | None = None,
+    ) -> None:
+        self._cancel_ptz_stop(cam.camera_id)
+        self._cancel_ptz_dispatch(cam.camera_id)
+        if action == "stop":
+            self._ptz_active_motion.pop(cam.camera_id, None)
+            self._ptz_extend_requested.discard(cam.camera_id)
+
+        async def _runner() -> None:
+            try:
+                await self._async_call_ptz(cam, action, argument)
+                if action in ("move", "zoom"):
+                    self._ptz_active_motion[cam.camera_id] = (action, argument or "")
+                    extend = cam.camera_id in self._ptz_extend_requested
+                    self._ptz_extend_requested.discard(cam.camera_id)
+                    delay = (
+                        PTZ_MANUAL_WATCHDOG_SECONDS
+                        if extend
+                        else (
+                            stop_after
+                            if stop_after is not None
+                            else PTZ_MANUAL_WATCHDOG_SECONDS
+                        )
+                    )
+                    self._schedule_ptz_stop(cam, delay)
+                elif action == "stop":
+                    self._ptz_active_motion.pop(cam.camera_id, None)
+            except asyncio.CancelledError:
+                return
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.warning(
+                    "PTZ command %s/%s failed: %s", cam.camera_id, action, err
+                )
+            finally:
+                if self._ptz_dispatch_tasks.get(cam.camera_id) is asyncio.current_task():
+                    self._ptz_dispatch_tasks.pop(cam.camera_id, None)
+
+        self._ptz_dispatch_tasks[cam.camera_id] = self._create_bg_task(
+            _runner(), f"alice_tv_control_ptz_{cam.camera_id}"
+        )
+
     def _cancel_ptz_stop(self, camera_id: str) -> None:
         task = self._ptz_stop_tasks.pop(camera_id, None)
         if task:
@@ -1207,13 +1453,54 @@ class AliceCameraManager:
         async def _runner() -> None:
             try:
                 await asyncio.sleep(delay)
+                self._ptz_active_motion.pop(cam.camera_id, None)
+                self._ptz_extend_requested.discard(cam.camera_id)
                 await self._async_call_ptz(cam, "stop")
             except asyncio.CancelledError:
                 return
             except Exception as err:  # noqa: BLE001
                 _LOGGER.debug("PTZ auto-stop %s failed: %s", cam.camera_id, err)
+            finally:
+                if self._ptz_stop_tasks.get(cam.camera_id) is asyncio.current_task():
+                    self._ptz_stop_tasks.pop(cam.camera_id, None)
 
-        self._ptz_stop_tasks[cam.camera_id] = self.hass.async_create_task(_runner())
+        self._ptz_stop_tasks[cam.camera_id] = self._create_bg_task(
+            _runner(), f"alice_tv_control_ptz_stop_{cam.camera_id}"
+        )
+
+    def _handle_ptz_motion(
+        self,
+        cam: CameraRecord,
+        op: str,
+        target_dir: str,
+        *,
+        timed_ptz: bool,
+        from_voice: bool,
+        keep_moving: bool,
+    ) -> None:
+        """Start or seamlessly extend a pan/tilt/zoom motion without double-triggering Frigate."""
+        if keep_moving:
+            cur_task = self._ptz_dispatch_tasks.get(cam.camera_id)
+            if self._ptz_active_motion.get(cam.camera_id) == (op, target_dir) and (
+                cur_task is None or cur_task.done()
+            ):
+                self._schedule_ptz_stop(cam, PTZ_MANUAL_WATCHDOG_SECONDS)
+            elif cur_task and not cur_task.done():
+                self._ptz_extend_requested.add(cam.camera_id)
+            else:
+                self._dispatch_ptz(
+                    cam, op, target_dir, stop_after=PTZ_MANUAL_WATCHDOG_SECONDS
+                )
+        else:
+            self._ptz_extend_requested.discard(cam.camera_id)
+            stop_delay = (
+                self.ptz_step_seconds
+                if (timed_ptz or from_voice)
+                else PTZ_MANUAL_WATCHDOG_SECONDS
+            )
+            self._dispatch_ptz(cam, op, target_dir, stop_after=stop_delay)
+        self._schedule_auto_return(cam)
+        self._broadcast_camera_ptz_throttled(cam.camera_id)
 
     def _cancel_auto_return(self, camera_id: str) -> None:
         task = self._auto_return_tasks.pop(camera_id, None)
@@ -1247,8 +1534,13 @@ class AliceCameraManager:
             except Exception as err:  # noqa: BLE001
                 _LOGGER.warning("PTZ auto-return %s failed: %s", cam.camera_id, err)
                 self._return_deadlines.pop(cam.camera_id, None)
+            finally:
+                if self._auto_return_tasks.get(cam.camera_id) is asyncio.current_task():
+                    self._auto_return_tasks.pop(cam.camera_id, None)
 
-        self._auto_return_tasks[cam.camera_id] = self.hass.async_create_task(_runner())
+        self._auto_return_tasks[cam.camera_id] = self._create_bg_task(
+            _runner(), f"alice_tv_control_auto_return_{cam.camera_id}"
+        )
 
     def _resolve_preset(self, cam: CameraRecord, argument: str | None) -> PtzPresetSpec | None:
         if not argument:
@@ -1294,14 +1586,27 @@ class AliceCameraManager:
             return
 
         await self._wake_fn(self.hass, self.entry, target, CMD_POWER_ON)
-        deep_link = build_deep_link(
-            self.app_uri,
-            ha_url=self.get_ha_lan_url(),
-            area_id=area_id,
-            camera_id=camera_id,
-            mode=mode,
-            token=self.access_token or None,
+        ha_url = self.get_ha_lan_url()
+        has_area_device = any(
+            str(rec.get("area_id") or "").strip() == area_id
+            for rec in self.paired_devices.values()
         )
+        if not self.allow_lan_no_auth and not has_area_device:
+            grant = self.pairing.create_qr_pairing(
+                name=f"TV ({area_id})",
+                area_id=area_id,
+                role="ptz",
+                ttl=60.0,
+            )
+            deep_link = build_pair_deep_link(ha_url, grant.exchange_code, area_id)
+        else:
+            deep_link = build_deep_link(
+                self.app_uri,
+                ha_url=ha_url,
+                area_id=area_id,
+                camera_id=camera_id,
+                mode=mode,
+            )
         if target.platform == PLATFORM_ANDROID_TV and target.remote_entity_id:
             await self.hass.services.async_call(
                 "remote",
@@ -1322,6 +1627,7 @@ class AliceCameraManager:
         speaker_entity_id: str | None = None,
         from_voice: bool = False,
         timed_ptz: bool = False,
+        keep_moving: bool = False,
     ) -> dict[str, Any]:
         """Execute a camera viewer or PTZ command for a device session (or room TV if voiced)."""
         if not self._cameras:
@@ -1493,8 +1799,10 @@ class AliceCameraManager:
                     action, error="Эта камера не поворотная"
                 )
             elif action == CAM_ACT_PTZ_STOP:
+                self._ptz_active_motion.pop(cam.camera_id, None)
+                self._ptz_extend_requested.discard(cam.camera_id)
                 self._cancel_ptz_stop(cam.camera_id)
-                await self._async_call_ptz(cam, "stop")
+                self._dispatch_ptz(cam, "stop")
             elif action == CAM_ACT_PTZ_MOVE:
                 if not cam.ptz.has_pt:
                     reply_msg = format_camera_voice_reply(
@@ -1504,15 +1812,14 @@ class AliceCameraManager:
                     direction = (argument or "left").strip().lower()
                     if direction not in ("left", "right", "up", "down"):
                         return {"ok": False, "error": "invalid direction"}
-                    await self._async_call_ptz(cam, "move", direction)
-                    stop_delay = (
-                        self.ptz_step_seconds
-                        if (timed_ptz or from_voice)
-                        else PTZ_MANUAL_WATCHDOG_SECONDS
+                    self._handle_ptz_motion(
+                        cam,
+                        "move",
+                        direction,
+                        timed_ptz=timed_ptz,
+                        from_voice=from_voice,
+                        keep_moving=keep_moving,
                     )
-                    self._schedule_ptz_stop(cam, stop_delay)
-                    self._schedule_auto_return(cam)
-                    self._broadcast_camera_ptz(cam.camera_id)
                     reply_msg = format_camera_voice_reply(action, argument=direction)
             elif action == CAM_ACT_PTZ_ZOOM:
                 if not cam.ptz.has_zoom:
@@ -1521,15 +1828,14 @@ class AliceCameraManager:
                     )
                 else:
                     zdir = "in" if argument == "in" else "out"
-                    await self._async_call_ptz(cam, "zoom", zdir)
-                    stop_delay = (
-                        self.ptz_step_seconds
-                        if (timed_ptz or from_voice)
-                        else PTZ_MANUAL_WATCHDOG_SECONDS
+                    self._handle_ptz_motion(
+                        cam,
+                        "zoom",
+                        zdir,
+                        timed_ptz=timed_ptz,
+                        from_voice=from_voice,
+                        keep_moving=keep_moving,
                     )
-                    self._schedule_ptz_stop(cam, stop_delay)
-                    self._schedule_auto_return(cam)
-                    self._broadcast_camera_ptz(cam.camera_id)
                     reply_msg = format_camera_voice_reply(action, argument=zdir)
             elif action == CAM_ACT_PTZ_HOME:
                 if not cam.ptz.home_preset:

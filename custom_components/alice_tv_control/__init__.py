@@ -39,6 +39,9 @@ from .adapters import (
 )
 from .const import (
     ALL_COMMANDS,
+    CMD_APP_KINOPOISK,
+    CMD_APP_YOUTUBE,
+    CMD_MY_WAVE,
     CMD_PLAY,
     CMD_PULL_MUSIC_HERE,
     CMD_RETURN_MUSIC,

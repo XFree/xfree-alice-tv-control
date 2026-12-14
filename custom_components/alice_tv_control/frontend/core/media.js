@@ -24,18 +24,62 @@ export function releaseVideoElement(videoEl) {
   } catch (_) {}
 }
 
-export async function readInboundVideoFps(rtcHandle) {
+export function applyLowLatencyHints(pc, hintSec = 0) {
+  if (!pc || typeof pc.getReceivers !== "function") return;
+  try {
+    const targetMs = Math.max(0, Math.round(Number(hintSec || 0) * 1000));
+    for (const r of pc.getReceivers()) {
+      if (r && r.track && r.track.kind === "video") {
+        try {
+          if ("playoutDelayHint" in r) r.playoutDelayHint = hintSec;
+        } catch (_) {}
+        try {
+          if ("jitterBufferTarget" in r) r.jitterBufferTarget = targetMs;
+        } catch (_) {}
+      }
+    }
+  } catch (_) {}
+}
+
+export function snapVideoToLiveEdge(videoEl, maxDriftSec = 0.25) {
+  if (!videoEl || !videoEl.buffered || videoEl.buffered.length === 0) return false;
+  try {
+    const end = videoEl.buffered.end(videoEl.buffered.length - 1);
+    if (Number.isFinite(end) && end - videoEl.currentTime > maxDriftSec) {
+      videoEl.currentTime = Math.max(0, end - 0.08);
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+export async function readInboundVideoMetrics(rtcHandle) {
   if (!rtcHandle || typeof rtcHandle.getStats !== "function") return null;
   try {
     const stats = await rtcHandle.getStats();
     if (!stats) return null;
     for (const report of stats.values()) {
       if (report.type === "inbound-rtp" && report.kind === "video") {
-        return Number.isFinite(report.framesPerSecond) ? report.framesPerSecond : null;
+        return {
+          fps: Number.isFinite(report.framesPerSecond) ? report.framesPerSecond : null,
+          jitterBufferDelay: Number.isFinite(report.jitterBufferDelay)
+            ? report.jitterBufferDelay
+            : null,
+          jitterBufferEmittedCount: Number.isFinite(report.jitterBufferEmittedCount)
+            ? report.jitterBufferEmittedCount
+            : null,
+          framesDropped: Number.isFinite(report.framesDropped) ? report.framesDropped : 0,
+          framesDecoded: Number.isFinite(report.framesDecoded) ? report.framesDecoded : 0,
+        };
       }
     }
   } catch (_) {}
   return null;
+}
+
+export async function readInboundVideoFps(rtcHandle) {
+  const m = await readInboundVideoMetrics(rtcHandle);
+  return m ? m.fps : null;
 }
 
 export function connectWebRtcStream({
@@ -53,6 +97,7 @@ export function connectWebRtcStream({
     return {
       close() {},
       getStats: () => Promise.resolve(null),
+      setLowLatency() {},
     };
   }
 
@@ -106,6 +151,7 @@ export function connectWebRtcStream({
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.ontrack = (ev) => {
     if (stale()) return;
+    applyLowLatencyHints(pc, 0);
     const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
     videoEl.srcObject = stream;
     videoEl.onloadeddata = () => {
@@ -115,6 +161,7 @@ export function connectWebRtcStream({
         clearTimeout(watchdog);
         watchdog = null;
       }
+      applyLowLatencyHints(pc, 0);
       if (onReady) onReady();
     };
     videoEl.play().catch(() => {});
@@ -125,6 +172,7 @@ export function connectWebRtcStream({
     const cs = pc.connectionState;
     if (cs === "connected") {
       clearDisconnectTimer();
+      applyLowLatencyHints(pc, 0);
     } else if (cs === "disconnected") {
       clearDisconnectTimer();
       disconnectTimer = setTimeout(() => {
@@ -188,6 +236,9 @@ export function connectWebRtcStream({
   return {
     close,
     getStats: () => (closed ? Promise.resolve(null) : pc.getStats()),
+    setLowLatency: (hintSec = 0) => {
+      if (!closed) applyLowLatencyHints(pc, hintSec);
+    },
   };
 }
 
@@ -312,7 +363,7 @@ export function createPlaybackWatchdog({
       const end = videoEl.buffered.end(videoEl.buffered.length - 1);
       if (end - videoEl.currentTime > liveDriftSec) {
         try {
-          videoEl.currentTime = Math.max(0, end - 0.35);
+          videoEl.currentTime = Math.max(0, end - 0.15);
         } catch (_) {}
       }
     }

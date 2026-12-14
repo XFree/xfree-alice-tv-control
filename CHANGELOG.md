@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.0] - 2026-12-14
+
+- **Scoped Device Pairing и безопасность:**
+  - **Привязка ТВ по 6-значному коду + mDNS-автопоиск HA (`_home-assistant._tcp.`):** Android TV APK сам находит сервер Home Assistant в LAN и запрашивает 6-значный код (`POST /api/alice_tv_control/pair/start`), а администратор подтверждает экран, комнату и права в HA Options Flow (*Подключённые экраны и привязка*).
+  - **Одноразовый QR-код и голосовой pairing:** `/api/alice_tv_control/pair_qr.svg` (3 минуты) и `alicecam://pair?...` (60 с) атомарно обмениваются на индивидуальный `device_token` (`atv_...`) и сразу сгорают.
+  - **Роли (`view` / `ptz` / `admin`), отзыв доступа и SHA-256 хранение:** в конфиге хранятся только хеши токенов; устройства с ролью `view` не могут управлять PTZ или менять настройки; отзыв любого экрана происходит мгновенно.
+  - **Анти-прокси защита и чистый URL:** заголовки `X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`, `X-Real-IP` всегда блокируют беспарольный LAN-вход (`DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH = False`); встроенная панель HA бесшовно авторизуется через `POST /panel/auth` (`requires_auth = True`, `HttpOnly` cookie), а `?token=` очищается из URL (`stripTokenFromUrl`).
+- **Установка «с нуля» без ручного редактирования:** автоопределение `frigate_url` / `go2rtc_url` из интеграции `frigate`, автопроверка `xfree-frigate-mosaic-proxy` (`/api/health`), чистый дефолт `snapshots` без захардкоженных IP, first-run мастер и передача `isRepeat` в Android TV APK.
+- **Управляемый алгоритм `Adaptive Stream Profile` + `Live-Edge Jump` и PTZ UX:** бесшовный dual-video hot-swap `main ↔ sub` при PTZ с toast-уведомлением, прыжок к актуальному live-кадру после резкого движения, неблокирующий ONVIF, мягкий настраиваемый шаг PTZ (`0.1–2.0 с`, по умолчанию `0.3 с`), `Tap-vs-Hold` без рывков, возврат фокуса в HUD-меню после PTZ, фикс CSS stacking context и фикс импортов `CMD_MY_WAVE` / `CMD_APP_KINOPOISK` / `CMD_APP_YOUTUBE` в `__init__.py`.
+
 ## [0.7.2] - 2026-12-13
 
 - **Голосовая команда «Предустановки на камере»:** Алиса озвучивает доступные пресеты активной камеры и подсказывает голосовые команды (`Камеру домой`, `Включи слежение`, `Камеру на <имя>`), а на экране ТВ автоматически раскрывает панель пресетов.

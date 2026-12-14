@@ -4,6 +4,7 @@ import {
   normalizeGridLayout,
   normalizeGridMode,
   resolveDeviceSessionId,
+  stripTokenFromUrl,
 } from "./core/api.js";
 import { BaseLightElement, defineElement } from "./core/wc.js";
 import { el } from "./ui/primitives.js";
@@ -71,6 +72,7 @@ export class AliceCameraApp extends BaseLightElement {
       ? normalizeGridMode(this._boot.gridModeOverride)
       : null;
     this._mosaicStatus = null;
+    this._ptzStepSeconds = Number(s0.ptz_step_seconds) || 0.3;
     this._focusZone = "grid";
     this._deepLinkUrl = s0.deep_link || "alicecam://open";
     this._apkUrl = this._api.url(s0.app_download_url || "/api/alice_tv_control/app.apk");
@@ -80,6 +82,7 @@ export class AliceCameraApp extends BaseLightElement {
 
   connectedCallback() {
     super.connectedCallback();
+    stripTokenFromUrl();
     document.documentElement.dataset.surface = this._isPanel ? "panel" : "tv";
     this._ensureDom();
     this._bindGlobalEvents();
@@ -147,6 +150,7 @@ export class AliceCameraApp extends BaseLightElement {
       urlBuilder: (p) => this._api.url(p),
       sendWebRtcOffer: (stream, sdp) => this._api.sendWebRtcOffer(stream, sdp),
       onAction: (action, extra) => this._postAction(action, extra),
+      onToast: (msg, ms) => this.showToast(msg, ms),
     });
 
     this._settingsEl.configure({
@@ -187,14 +191,7 @@ export class AliceCameraApp extends BaseLightElement {
     });
     this._api.ws = this._ws;
 
-    this.append(
-      this._header.root,
-      this._gridEl,
-      this._fsEl,
-      this._settingsEl,
-      this._installPrompt,
-      this._toastEl
-    );
+    this.append(this._header.root, this._gridEl, this._fsEl, this._settingsEl, this._installPrompt, this._toastEl);
     this._tickClock();
     this.addTimer(setInterval(() => this._tickClock(), 1000));
   }
@@ -221,7 +218,7 @@ export class AliceCameraApp extends BaseLightElement {
   }
 
   _bindGlobalEvents() {
-    window.__onTvKey = (key, action) => this._handleTvKey(key, action, false);
+    window.__onTvKey = (key, action, isRepeat = false) => this._handleTvKey(key, action, Boolean(isRepeat));
     window.__onDeepLink = (params) => {
       if (!params) return;
       if (params.area && params.area !== this._area) this._switchArea(params.area);
@@ -234,13 +231,7 @@ export class AliceCameraApp extends BaseLightElement {
       const tag = ev.target && ev.target.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const mapped = KEY_DOWN_MAP[ev.key] || ev.key;
-      if (
-        mapped.startsWith("Arrow") ||
-        mapped === "Enter" ||
-        mapped === "Back" ||
-        mapped === "ChannelUp" ||
-        mapped === "ChannelDown"
-      ) {
+      if (mapped.startsWith("Arrow") || mapped === "Enter" || mapped === "Back" || mapped === "ChannelUp" || mapped === "ChannelDown") {
         ev.preventDefault();
       }
       this._handleTvKey(mapped, "down", ev.repeat);
@@ -323,6 +314,9 @@ export class AliceCameraApp extends BaseLightElement {
     if (payload.area_id) this._area = payload.area_id;
     if (payload.area_name) this._header.areaLabel.textContent = payload.area_name;
     if (payload.grid_mode) this._gridMode = normalizeGridMode(payload.grid_mode);
+    if (Number.isFinite(Number(payload.ptz_step_seconds)) && Number(payload.ptz_step_seconds) > 0) {
+      this._ptzStepSeconds = Number(payload.ptz_step_seconds);
+    }
     if (payload.grid_layout) {
       const nextLayout = normalizeGridLayout(payload.grid_layout);
       if (nextLayout !== this._gridLayout) this._page = 1;
@@ -378,6 +372,7 @@ export class AliceCameraApp extends BaseLightElement {
       camera: activeCam,
       roomState: this._state,
       isTvSession: this._isTvSession,
+      ptzStepSeconds: this._ptzStepSeconds,
     });
     this._header.syncFocus();
   }

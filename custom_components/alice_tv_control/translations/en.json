@@ -3,9 +3,10 @@
     "step": {
       "user": {
         "title": "Alice TV Control",
-        "description": "Room-aware TV control from Yandex Stations.\n\nDiscovered room pairs:\n{discovered_rooms}",
+        "description": "Room-aware TV control from Yandex Stations and Frigate TV cameras.\n\nDiscovered room pairs:\n{discovered_rooms}\n\nFrigate NVR: {discovered_frigate}",
         "data": {
           "auto_bind_by_area": "Automatically bind speakers and TVs in the same area",
+          "cameras_enabled": "Enable Frigate TV cameras & voice PTZ module",
           "enabled_commands": "Enabled voice commands",
           "device_aliases": "Device aliases in voice templates (custom values allowed)",
           "my_wave_mode": "My Wave playback mode",
@@ -27,7 +28,8 @@
   },
   "options": {
     "error": {
-      "invalid_json": "Invalid JSON object."
+      "invalid_json": "Invalid JSON object.",
+      "pairing_expired": "Pairing code expired or not found."
     },
     "step": {
       "init": {
@@ -35,14 +37,54 @@
         "menu_options": {
           "general": "General settings & commands",
           "cameras": "Frigate cameras, PTZ & TV client",
+          "devices": "Paired screens & security pairing",
           "voice_help": "Help: available voice commands",
           "add_binding": "Add manual binding (speaker -> TV)",
           "clear_bindings": "Clear manual bindings"
         }
       },
+      "devices": {
+        "title": "Paired screens & security",
+        "menu_options": {
+          "approve_device": "Approve 6-digit TV code",
+          "pair_qr": "Generate one-time QR code (tablet / phone)",
+          "revoke_device": "Paired screens & revoke access"
+        }
+      },
+      "approve_device": {
+        "title": "Approve TV pairing request",
+        "description": "Pending LAN pairing requests:\n{pending_list}",
+        "data": {
+          "code": "TV pairing code",
+          "device_name": "Screen name",
+          "area_id": "Default room",
+          "role": "Access role",
+          "action": "Action"
+        }
+      },
+      "pair_qr": {
+        "title": "One-time pairing QR code",
+        "description": "Valid for 3 minutes and burned immediately after first exchange.",
+        "data": {
+          "device_name": "Device name",
+          "area_id": "Default room",
+          "role": "Access role"
+        }
+      },
+      "pair_qr_show": {
+        "title": "Scan QR code on device",
+        "description": "Device: **{device_name}** (role: `{role}`)\n\n![One-time pairing QR]({pair_qr_url})\n\nOne-time URI: `{pair_uri}`"
+      },
+      "revoke_device": {
+        "title": "Paired screens",
+        "description": "Authorized screens:\n{devices_list}",
+        "data": {
+          "device_ids": "Select screens to revoke access"
+        }
+      },
       "cameras": {
         "title": "Frigate Cameras & PTZ on TV",
-        "description": "Android TV app **BlueHome Cameras**: [Download latest APK from GitHub]({apk_url})\n\n![APK download QR code]({apk_qr_url})",
+        "description": "Auto-discovery: {discovery_status}\n\nAndroid TV app **Alice TV Cameras**: [Download latest APK from GitHub]({apk_url})\n\n![APK download QR code]({apk_qr_url})",
         "data": {
           "cameras_enabled": "Enable Frigate cameras module & voice PTZ",
           "frigate_url": "Frigate NVR URL",
@@ -53,7 +95,7 @@
           "cameras_allow_lan_no_auth": "Allow LAN access without token",
           "cameras_access_token": "Access token (optional for external access)",
           "cameras_default_area": "Default room (area_id)",
-          "cameras_ptz_step_seconds": "Single voice PTZ step duration (sec)",
+          "cameras_ptz_step_seconds": "PTZ step duration (sec, remote & voice)",
           "cameras_fullscreen_quality": "Default fullscreen stream quality",
           "cameras_grid_mode": "Camera grid mode",
           "cameras_grid_layout": "Grid size preset (paginated)",

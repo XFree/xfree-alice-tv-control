@@ -30,6 +30,7 @@ from .const import (
     CONF_CAMERAS_GRID_MODE,
     CONF_CAMERAS_HIDE_DISABLED,
     CONF_CAMERAS_MOSAIC_URL,
+    CONF_CAMERAS_PAIRED_DEVICES,
     CONF_CAMERAS_PTZ_CONFIG,
     CONF_CAMERAS_PTZ_STEP_SECONDS,
     CONF_CAMERAS_SIDEBAR_PANEL,
@@ -93,8 +94,19 @@ from .const import (
     WAVE_MODE_MUSIC_ASSISTANT,
     WAVE_MODE_TV_APP,
 )
-from .cameras import normalize_grid_layout, normalize_grid_mode
+from .camera_manager import async_probe_mosaic_proxy, discover_frigate_entry_url
+from .cameras import (
+    derive_frigate_companion_urls,
+    normalize_grid_layout,
+    normalize_grid_mode,
+)
 from .discovery import discover_room_media, format_discovery_summary
+from .pairing import (
+    DEVICE_ROLE_ADMIN,
+    DEVICE_ROLE_PTZ,
+    DEVICE_ROLE_VIEW,
+    build_pair_deep_link,
+)
 from .templates import KNOWN_DEVICE_PAIR_MAP
 from .voice_help import build_voice_help_catalog, extract_external_yandex_intents
 
@@ -148,32 +160,57 @@ class AliceTVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         await self.async_set_unique_id(DOMAIN)
         self._abort_if_unique_id_configured()
 
+        discovered_frigate = discover_frigate_entry_url(self.hass)
         if user_input is not None:
+            options: dict[str, Any] = {
+                CONF_AUTO_BIND_BY_AREA: user_input[CONF_AUTO_BIND_BY_AREA],
+                CONF_ALLOW_BARE_POWER_INTENTS: user_input.get(
+                    CONF_ALLOW_BARE_POWER_INTENTS, False
+                ),
+                CONF_ENABLED_COMMANDS: user_input[CONF_ENABLED_COMMANDS],
+                CONF_DEVICE_ALIASES: user_input[CONF_DEVICE_ALIASES],
+                CONF_YOUTUBE_ACTIVITY: user_input[CONF_YOUTUBE_ACTIVITY],
+                CONF_KINOPOISK_ACTIVITY: DEFAULT_KINOPOISK_ACTIVITY,
+                CONF_MY_WAVE_URI: DEFAULT_MY_WAVE_URI,
+                CONF_MY_WAVE_MODE: user_input[CONF_MY_WAVE_MODE],
+                CONF_TRANSFER_RADIO_MODE: user_input[CONF_TRANSFER_RADIO_MODE],
+                CONF_MUTE_DURING_SEEK: user_input[CONF_MUTE_DURING_SEEK],
+                CONF_WAKE_TV_ON_TRANSFER: DEFAULT_WAKE_TV_ON_TRANSFER,
+                CONF_CLOUD_SEEK_DELAY: DEFAULT_CLOUD_SEEK_DELAY,
+                CONF_HANDOFF_ROOMS: user_input.get(CONF_HANDOFF_ROOMS, []),
+                CONF_PULL_SOURCE_ROOMS: user_input.get(CONF_PULL_SOURCE_ROOMS, []),
+                CONF_MA_WAVE_URI: DEFAULT_MA_WAVE_URI,
+                CONF_VOLUME_STEPS: int(user_input[CONF_VOLUME_STEPS]),
+                CONF_INTENTS_FILE: DEFAULT_INTENTS_FILE,
+                CONF_MANUAL_BINDINGS: {},
+            }
+            if user_input.get(CONF_CAMERAS_ENABLED):
+                go2rtc_url, mosaic_cand = derive_frigate_companion_urls(discovered_frigate)
+                detected_mosaic = await async_probe_mosaic_proxy(
+                    self.hass,
+                    [c for c in (mosaic_cand, "http://127.0.0.1:8095") if c],
+                )
+                options.update(
+                    {
+                        CONF_CAMERAS_ENABLED: True,
+                        CONF_FRIGATE_URL: discovered_frigate,
+                        CONF_GO2RTC_URL: go2rtc_url,
+                        CONF_CAMERAS_MOSAIC_URL: detected_mosaic,
+                        CONF_CAMERAS_GRID_MODE: (
+                            GRID_MODE_MOSAIC if detected_mosaic else GRID_MODE_SNAPSHOTS
+                        ),
+                        CONF_CAMERAS_SIDEBAR_PANEL: True,
+                        CONF_CAMERAS_ACCESS_TOKEN: secrets.token_urlsafe(24),
+                        CONF_CAMERAS_ALIASES: {},
+                        CONF_CAMERAS_PTZ_CONFIG: {},
+                    }
+                )
+            else:
+                options[CONF_CAMERAS_ENABLED] = False
             return self.async_create_entry(
                 title="Alice TV Control",
                 data={},
-                options={
-                    CONF_AUTO_BIND_BY_AREA: user_input[CONF_AUTO_BIND_BY_AREA],
-                    CONF_ALLOW_BARE_POWER_INTENTS: user_input.get(
-                        CONF_ALLOW_BARE_POWER_INTENTS, False
-                    ),
-                    CONF_ENABLED_COMMANDS: user_input[CONF_ENABLED_COMMANDS],
-                    CONF_DEVICE_ALIASES: user_input[CONF_DEVICE_ALIASES],
-                    CONF_YOUTUBE_ACTIVITY: user_input[CONF_YOUTUBE_ACTIVITY],
-                    CONF_KINOPOISK_ACTIVITY: DEFAULT_KINOPOISK_ACTIVITY,
-                    CONF_MY_WAVE_URI: DEFAULT_MY_WAVE_URI,
-                    CONF_MY_WAVE_MODE: user_input[CONF_MY_WAVE_MODE],
-                    CONF_TRANSFER_RADIO_MODE: user_input[CONF_TRANSFER_RADIO_MODE],
-                    CONF_MUTE_DURING_SEEK: user_input[CONF_MUTE_DURING_SEEK],
-                    CONF_WAKE_TV_ON_TRANSFER: DEFAULT_WAKE_TV_ON_TRANSFER,
-                    CONF_CLOUD_SEEK_DELAY: DEFAULT_CLOUD_SEEK_DELAY,
-                    CONF_HANDOFF_ROOMS: user_input.get(CONF_HANDOFF_ROOMS, []),
-                    CONF_PULL_SOURCE_ROOMS: user_input.get(CONF_PULL_SOURCE_ROOMS, []),
-                    CONF_MA_WAVE_URI: DEFAULT_MA_WAVE_URI,
-                    CONF_VOLUME_STEPS: int(user_input[CONF_VOLUME_STEPS]),
-                    CONF_INTENTS_FILE: DEFAULT_INTENTS_FILE,
-                    CONF_MANUAL_BINDINGS: {},
-                },
+                options=options,
             )
 
         discovered = discover_room_media(self.hass)
@@ -182,6 +219,9 @@ class AliceTVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         schema = vol.Schema(
             {
                 vol.Required(CONF_AUTO_BIND_BY_AREA, default=True): bool,
+                vol.Required(
+                    CONF_CAMERAS_ENABLED, default=bool(discovered_frigate)
+                ): bool,
                 vol.Required(
                     CONF_ENABLED_COMMANDS, default=list(DEFAULT_ENABLED_COMMANDS)
                 ): selector.SelectSelector(
@@ -254,7 +294,12 @@ class AliceTVControlConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="user",
             data_schema=schema,
-            description_placeholders={"discovered_rooms": summary},
+            description_placeholders={
+                "discovered_rooms": summary,
+                "discovered_frigate": (
+                    discovered_frigate or "не найдена (можно указать позже в настройках)"
+                ),
+            },
         )
 
     @staticmethod
@@ -273,7 +318,266 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
     ) -> config_entries.ConfigFlowResult:
         return self.async_show_menu(
             step_id="init",
-            menu_options=["general", "cameras", "voice_help", "add_binding", "clear_bindings"],
+            menu_options=[
+                "general",
+                "cameras",
+                "devices",
+                "voice_help",
+                "add_binding",
+                "clear_bindings",
+            ],
+        )
+
+    async def async_step_devices(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        return self.async_show_menu(
+            step_id="devices",
+            menu_options=["approve_device", "pair_qr", "revoke_device"],
+        )
+
+    def _pairing_role_options(self) -> list[selector.SelectOptionDict]:
+        return [
+            selector.SelectOptionDict(
+                value=DEVICE_ROLE_PTZ,
+                label="Просмотр + PTZ + настройки (ТВ-пульт, рекомендуется)",
+            ),
+            selector.SelectOptionDict(
+                value=DEVICE_ROLE_VIEW,
+                label="Только просмотр (планшет у входа / киоск)",
+            ),
+            selector.SelectOptionDict(
+                value=DEVICE_ROLE_ADMIN,
+                label="Полный доступ (включая синхронизацию фраз Алисы)",
+            ),
+        ]
+
+    def _pairing_area_options(self) -> list[selector.SelectOptionDict]:
+        areas = discover_room_media(self.hass)
+        opts = [selector.SelectOptionDict(value="", label="Авто / по умолчанию")]
+        for bucket in sorted(areas.values(), key=lambda b: b.area_name.casefold()):
+            opts.append(
+                selector.SelectOptionDict(
+                    value=bucket.area_id,
+                    label=f"{bucket.area_name} ({bucket.area_id})",
+                )
+            )
+        return opts
+
+    async def async_step_approve_device(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        mgr = self.hass.data.get(DOMAIN, {}).get(DATA_CAMERA_MANAGER)
+        if not mgr or not mgr.enabled:
+            if user_input is not None:
+                return await self.async_step_devices()
+            return self.async_show_form(
+                step_id="approve_device",
+                data_schema=vol.Schema({}),
+                description_placeholders={"pending_list": "Модуль камер сейчас выключен."},
+            )
+
+        pending = mgr.pairing.list_pending_tv()
+        if not pending:
+            if user_input is not None:
+                return await self.async_step_devices()
+            return self.async_show_form(
+                step_id="approve_device",
+                data_schema=vol.Schema({}),
+                description_placeholders={
+                    "pending_list": "Нет активных запросов. На ТВ нажмите «Привязать по коду» — код появится здесь."
+                },
+            )
+
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            code = str(user_input.get("code") or "")
+            action = str(user_input.get("action") or "approve")
+            if action == "reject":
+                mgr.pairing.reject_tv_pairing(code)
+                await mgr.async_dismiss_pairing_notification(code)
+                return await self.async_step_devices()
+            approved = mgr.pairing.approve_tv_pairing(
+                code,
+                name=str(user_input.get("device_name") or "").strip() or None,
+                area_id=str(user_input.get("area_id") or "").strip(),
+                role=str(user_input.get("role") or DEVICE_ROLE_PTZ),
+            )
+            if approved is None:
+                errors["code"] = "pairing_expired"
+            else:
+                dev_id, record = approved
+                await mgr.async_add_paired_device(dev_id, record)
+                await mgr.async_dismiss_pairing_notification(code)
+                return await self.async_step_devices()
+
+        code_opts = [
+            selector.SelectOptionDict(
+                value=p.code_digits,
+                label=f"{p.code_display} — {p.device_name} ({p.remote_ip or 'LAN'})",
+            )
+            for p in pending
+        ]
+        schema = vol.Schema(
+            {
+                vol.Required("code", default=pending[0].code_digits): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=code_opts,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Optional("device_name", default=pending[0].device_name): str,
+                vol.Optional("area_id", default=pending[0].area_id): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=self._pairing_area_options(),
+                        custom_value=True,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required("role", default=DEVICE_ROLE_PTZ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=self._pairing_role_options(),
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required("action", default="approve"): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[
+                            selector.SelectOptionDict(value="approve", label="Разрешить доступ"),
+                            selector.SelectOptionDict(value="reject", label="Отклонить запрос"),
+                        ],
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+            }
+        )
+        summary = "\n".join(
+            f"• **{p.code_display}** — {p.device_name} (`{p.remote_ip or 'LAN'}`)"
+            for p in pending
+        )
+        return self.async_show_form(
+            step_id="approve_device",
+            data_schema=schema,
+            description_placeholders={"pending_list": summary},
+            errors=errors,
+        )
+
+    async def async_step_pair_qr(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        mgr = self.hass.data.get(DOMAIN, {}).get(DATA_CAMERA_MANAGER)
+        if user_input is not None:
+            if not mgr or not mgr.enabled:
+                return await self.async_step_devices()
+            self._last_qr_grant = mgr.pairing.create_qr_pairing(
+                name=str(user_input.get("device_name") or "Экран камер").strip(),
+                area_id=str(user_input.get("area_id") or "").strip(),
+                role=str(user_input.get("role") or DEVICE_ROLE_PTZ),
+            )
+            return await self.async_step_pair_qr_show()
+
+        schema = vol.Schema(
+            {
+                vol.Required("device_name", default="Планшет / Экран"): str,
+                vol.Optional("area_id", default=""): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=self._pairing_area_options(),
+                        custom_value=True,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+                vol.Required("role", default=DEVICE_ROLE_PTZ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=self._pairing_role_options(),
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                    )
+                ),
+            }
+        )
+        return self.async_show_form(step_id="pair_qr", data_schema=schema)
+
+    async def async_step_pair_qr_show(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        if user_input is not None:
+            return await self.async_step_devices()
+        grant = getattr(self, "_last_qr_grant", None)
+        mgr = self.hass.data.get(DOMAIN, {}).get(DATA_CAMERA_MANAGER)
+        if grant is None or not mgr or not mgr.enabled:
+            return await self.async_step_devices()
+        pair_uri = build_pair_deep_link(
+            mgr.get_ha_lan_url(), grant.exchange_code, grant.area_id
+        )
+        qr_url = f"/api/alice_tv_control/pair_qr.svg?ticket={grant.qr_ticket}"
+        return self.async_show_form(
+            step_id="pair_qr_show",
+            data_schema=vol.Schema({}),
+            description_placeholders={
+                "pair_qr_url": qr_url,
+                "pair_uri": pair_uri,
+                "device_name": grant.name,
+                "role": grant.role,
+            },
+        )
+
+    async def async_step_revoke_device(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.ConfigFlowResult:
+        mgr = self.hass.data.get(DOMAIN, {}).get(DATA_CAMERA_MANAGER)
+        opts = dict(self.config_entry.options)
+        devices = dict(opts.get(CONF_CAMERAS_PAIRED_DEVICES) or {})
+        if not devices:
+            if user_input is not None:
+                return await self.async_step_devices()
+            return self.async_show_form(
+                step_id="revoke_device",
+                data_schema=vol.Schema({}),
+                description_placeholders={"devices_list": "Подключённых экранов пока нет."},
+            )
+
+        if user_input is not None:
+            selected = list(user_input.get("device_ids") or [])
+            for dev_id in selected:
+                if mgr:
+                    await mgr.async_revoke_paired_device(dev_id)
+                else:
+                    devices.pop(dev_id, None)
+            if not mgr and selected:
+                opts[CONF_CAMERAS_PAIRED_DEVICES] = devices
+                return self.async_create_entry(title="", data=opts)
+            return await self.async_step_devices()
+
+        dev_opts = [
+            selector.SelectOptionDict(
+                value=dev_id,
+                label=(
+                    f"{rec.get('name', dev_id)} [{rec.get('role', 'ptz')}] · "
+                    f"{rec.get('area_id') or 'auto'} · {rec.get('remote_ip') or '—'}"
+                ),
+            )
+            for dev_id, rec in devices.items()
+            if isinstance(rec, dict)
+        ]
+        summary = "\n".join(
+            f"• **{rec.get('name', dev_id)}** (`{rec.get('role', 'ptz')}`, комната: `{rec.get('area_id') or 'auto'}`, IP: `{rec.get('remote_ip') or '—'}`)"
+            for dev_id, rec in devices.items()
+            if isinstance(rec, dict)
+        )
+        schema = vol.Schema(
+            {
+                vol.Optional("device_ids", default=[]): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=dev_opts,
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.LIST,
+                    )
+                )
+            }
+        )
+        return self.async_show_form(
+            step_id="revoke_device",
+            data_schema=schema,
+            description_placeholders={"devices_list": summary},
         )
 
     async def async_step_voice_help(
@@ -327,9 +631,40 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
         opts = dict(self.config_entry.options)
         errors: dict[str, str] = {}
 
+        discovered_frigate = discover_frigate_entry_url(self.hass)
+        default_frigate = (
+            str(opts.get(CONF_FRIGATE_URL) or discovered_frigate).strip().rstrip("/")
+        )
+        derived_go2rtc, derived_mosaic = derive_frigate_companion_urls(default_frigate)
+        default_go2rtc = (
+            str(opts.get(CONF_GO2RTC_URL) or derived_go2rtc).strip().rstrip("/")
+        )
+        if CONF_CAMERAS_MOSAIC_URL in opts:
+            default_mosaic = (
+                str(opts.get(CONF_CAMERAS_MOSAIC_URL) or "").strip().rstrip("/")
+            )
+            default_grid_mode = normalize_grid_mode(
+                opts.get(
+                    CONF_CAMERAS_GRID_MODE,
+                    GRID_MODE_MOSAIC if default_mosaic else GRID_MODE_SNAPSHOTS,
+                )
+            )
+        else:
+            detected_mosaic = await async_probe_mosaic_proxy(
+                self.hass,
+                [c for c in (derived_mosaic, "http://127.0.0.1:8095") if c],
+            )
+            default_mosaic = detected_mosaic
+            default_grid_mode = normalize_grid_mode(
+                opts.get(
+                    CONF_CAMERAS_GRID_MODE,
+                    GRID_MODE_MOSAIC if detected_mosaic else GRID_MODE_SNAPSHOTS,
+                )
+            )
+
         if user_input is not None:
-            parsed_aliases = opts.get(CONF_CAMERAS_ALIASES, dict(DEFAULT_CAMERA_ALIASES))
-            parsed_ptz = opts.get(CONF_CAMERAS_PTZ_CONFIG, dict(DEFAULT_CAMERA_PTZ_CONFIG))
+            parsed_aliases = opts.get(CONF_CAMERAS_ALIASES, {})
+            parsed_ptz = opts.get(CONF_CAMERAS_PTZ_CONFIG, {})
             try:
                 raw_aliases = str(user_input.get(CONF_CAMERAS_ALIASES) or "").strip()
                 if raw_aliases:
@@ -356,14 +691,19 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                     token = str(
                         opts.get(CONF_CAMERAS_ACCESS_TOKEN) or secrets.token_urlsafe(24)
                     )
+                frigate_val = str(user_input.get(CONF_FRIGATE_URL) or "").strip().rstrip("/")
+                go2rtc_val = str(user_input.get(CONF_GO2RTC_URL) or "").strip().rstrip("/")
+                if not go2rtc_val and frigate_val:
+                    go2rtc_val = derive_frigate_companion_urls(frigate_val)[0]
+                mosaic_val = (
+                    str(user_input.get(CONF_CAMERAS_MOSAIC_URL) or "").strip().rstrip("/")
+                )
                 opts.update(
                     {
                         CONF_CAMERAS_ENABLED: bool(user_input[CONF_CAMERAS_ENABLED]),
-                        CONF_FRIGATE_URL: str(user_input[CONF_FRIGATE_URL]).strip().rstrip("/"),
-                        CONF_GO2RTC_URL: str(user_input[CONF_GO2RTC_URL]).strip().rstrip("/"),
-                        CONF_CAMERAS_MOSAIC_URL: str(
-                            user_input.get(CONF_CAMERAS_MOSAIC_URL, "")
-                        ).strip().rstrip("/"),
+                        CONF_FRIGATE_URL: frigate_val,
+                        CONF_GO2RTC_URL: go2rtc_val,
+                        CONF_CAMERAS_MOSAIC_URL: mosaic_val,
                         CONF_CAMERAS_HIDE_DISABLED: bool(
                             user_input[CONF_CAMERAS_HIDE_DISABLED]
                         ),
@@ -401,12 +741,12 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
 
         cur_token = str(opts.get(CONF_CAMERAS_ACCESS_TOKEN) or "").strip()
         aliases_json = json.dumps(
-            opts.get(CONF_CAMERAS_ALIASES, DEFAULT_CAMERA_ALIASES),
+            opts.get(CONF_CAMERAS_ALIASES, {}),
             ensure_ascii=False,
             indent=2,
         )
         ptz_json = json.dumps(
-            opts.get(CONF_CAMERAS_PTZ_CONFIG, DEFAULT_CAMERA_PTZ_CONFIG),
+            opts.get(CONF_CAMERAS_PTZ_CONFIG, {}),
             ensure_ascii=False,
             indent=2,
         )
@@ -416,17 +756,17 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                     CONF_CAMERAS_ENABLED,
                     default=opts.get(CONF_CAMERAS_ENABLED, DEFAULT_CAMERAS_ENABLED),
                 ): bool,
-                vol.Required(
+                vol.Optional(
                     CONF_FRIGATE_URL,
-                    default=opts.get(CONF_FRIGATE_URL, DEFAULT_FRIGATE_URL),
+                    default=default_frigate,
                 ): str,
-                vol.Required(
+                vol.Optional(
                     CONF_GO2RTC_URL,
-                    default=opts.get(CONF_GO2RTC_URL, DEFAULT_GO2RTC_URL),
+                    default=default_go2rtc,
                 ): str,
                 vol.Optional(
                     CONF_CAMERAS_MOSAIC_URL,
-                    default=opts.get(CONF_CAMERAS_MOSAIC_URL, DEFAULT_CAMERAS_MOSAIC_URL),
+                    default=default_mosaic,
                 ): str,
                 vol.Required(
                     CONF_CAMERAS_HIDE_DISABLED,
@@ -463,9 +803,9 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                     ),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
-                        min=0.2,
-                        max=3.0,
-                        step=0.1,
+                        min=0.1,
+                        max=2.0,
+                        step=0.05,
                         unit_of_measurement="с",
                         mode=selector.NumberSelectorMode.BOX,
                     )
@@ -492,9 +832,7 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                 ),
                 vol.Required(
                     CONF_CAMERAS_GRID_MODE,
-                    default=normalize_grid_mode(
-                        opts.get(CONF_CAMERAS_GRID_MODE, DEFAULT_CAMERAS_GRID_MODE)
-                    ),
+                    default=default_grid_mode,
                 ): selector.SelectSelector(
                     selector.SelectSelectorConfig(
                         options=[
@@ -580,6 +918,10 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
             description_placeholders={
                 "apk_url": apk_url,
                 "apk_qr_url": f"/api/alice_tv_control/apk_qr.svg?v={qr_ver}",
+                "discovery_status": (
+                    f"Frigate: {default_frigate or 'не задан'} · "
+                    f"Mosaic Proxy: {default_mosaic or 'не подключён (режим снапшотов)'}"
+                ),
             },
             errors=errors,
         )

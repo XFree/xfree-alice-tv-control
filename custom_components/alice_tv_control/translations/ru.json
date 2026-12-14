@@ -3,9 +3,10 @@
     "step": {
       "user": {
         "title": "Alice TV Control",
-        "description": "Покомнатное управление телевизорами из Яндекс Станций.\n\nНайденные пары в доме:\n{discovered_rooms}",
+        "description": "Покомнатное управление телевизорами из Яндекс Станций и ТВ-камеры Frigate.\n\nНайденные пары в доме:\n{discovered_rooms}\n\nFrigate NVR: {discovered_frigate}",
         "data": {
           "auto_bind_by_area": "Автоматически связывать колонки и ТВ в одной комнате",
+          "cameras_enabled": "Включить модуль ТВ-камер Frigate и голосовое PTZ-управление",
           "enabled_commands": "Включённые голосовые команды",
           "device_aliases": "Как называть устройство в фразах (можно добавить своё)",
           "my_wave_mode": "Режим запуска «Моей волны»",
@@ -27,7 +28,8 @@
   },
   "options": {
     "error": {
-      "invalid_json": "Некорректный JSON-объект."
+      "invalid_json": "Некорректный JSON-объект.",
+      "pairing_expired": "Код привязки истёк или не найден."
     },
     "step": {
       "init": {
@@ -35,14 +37,54 @@
         "menu_options": {
           "general": "Общие параметры и список команд",
           "cameras": "Камеры Frigate, PTZ и ТВ-клиент",
+          "devices": "Подключённые экраны и привязка (Pairing)",
           "voice_help": "Справка: доступные голосовые команды",
           "add_binding": "Добавить ручную привязку (колонка → ТВ)",
           "clear_bindings": "Сбросить все ручные привязки"
         }
       },
+      "devices": {
+        "title": "Подключённые экраны и безопасность",
+        "menu_options": {
+          "approve_device": "Подтвердить код с ТВ",
+          "pair_qr": "Создать одноразовый QR-код (планшет / телефон)",
+          "revoke_device": "Список экранов и отзыв доступа"
+        }
+      },
+      "approve_device": {
+        "title": "Подтверждение привязки ТВ",
+        "description": "Активные запросы из локальной сети:\n{pending_list}",
+        "data": {
+          "code": "Код на экране ТВ",
+          "device_name": "Название экрана",
+          "area_id": "Комната по умолчанию",
+          "role": "Права доступа",
+          "action": "Действие"
+        }
+      },
+      "pair_qr": {
+        "title": "Одноразовый QR-код привязки",
+        "description": "Код действует 3 минуты и сгорает сразу после первого использования.",
+        "data": {
+          "device_name": "Название устройства",
+          "area_id": "Комната по умолчанию",
+          "role": "Права доступа"
+        }
+      },
+      "pair_qr_show": {
+        "title": "Отсканируйте QR-код на устройстве",
+        "description": "Устройство: **{device_name}** (права: `{role}`)\n\n![Одноразовый QR привязки]({pair_qr_url})\n\nОдноразовая ссылка: `{pair_uri}`"
+      },
+      "revoke_device": {
+        "title": "Подключённые экраны",
+        "description": "Авторизованные экраны:\n{devices_list}",
+        "data": {
+          "device_ids": "Отметьте экраны, у которых нужно отозвать доступ"
+        }
+      },
       "cameras": {
         "title": "Камеры Frigate и PTZ на ТВ",
-        "description": "Android TV приложение **BlueHome Камеры**: [Скачать последний APK с GitHub]({apk_url})\n\n![QR-код для скачивания APK]({apk_qr_url})",
+        "description": "Автообнаружение: {discovery_status}\n\nAndroid TV приложение **Alice TV Камеры**: [Скачать последний APK с GitHub]({apk_url})\n\n![QR-код для скачивания APK]({apk_qr_url})",
         "data": {
           "cameras_enabled": "Включить модуль камер Frigate и голосовое PTZ-управление",
           "frigate_url": "URL Frigate NVR",
@@ -53,7 +95,7 @@
           "cameras_allow_lan_no_auth": "Разрешать доступ из локальной сети (LAN) без токена",
           "cameras_access_token": "Токен доступа (опционально для внешнего доступа)",
           "cameras_default_area": "Комната по умолчанию (area_id)",
-          "cameras_ptz_step_seconds": "Длительность одного голосового шага PTZ (сек)",
+          "cameras_ptz_step_seconds": "Шаг поворота/зума PTZ (сек, пульт и голос)",
           "cameras_fullscreen_quality": "Качество по умолчанию на полном экране",
           "cameras_grid_mode": "Режим сетки камер",
           "cameras_grid_layout": "Размер сетки камер (по страницам)",

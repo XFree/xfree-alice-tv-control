@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 import types
 from pathlib import Path
@@ -85,12 +86,37 @@ SAMPLE_PTZ_INFO = {
     },
 }
 
+SAMPLE_ALIASES = {
+    "camera_street_pole": {"name": "Столб (улица)", "phrases": ["столб", "ворота"]},
+    "camera_hall": {"name": "Гостиная", "phrases": ["гостиную", "гостиная"]},
+    "camera_aquarium": {"name": "Аквариум", "phrases": ["аквариум"], "grid_policy": "always_snapshot"},
+}
+
+SAMPLE_PTZ_CONFIG = {
+    "camera_street_pole": {
+        "home_preset": "preset002",
+        "pre_return_preset": "preset081",
+        "auto_return_seconds": 180,
+        "whitelist_only": True,
+        "track_on_preset": "preset080",
+        "track_off_preset": "preset081",
+        "presets": [
+            {"id": "preset002", "label": "Дом", "role": "home", "voice": ["дом", "домой"]},
+            {"id": "preset080", "label": "Слежение вкл", "role": "track_on", "voice": ["слежение вкл"]},
+            {"id": "preset081", "label": "Слежение выкл", "role": "track_off", "voice": ["слежение выкл"]},
+            {"id": "preset071", "label": "Круиз", "voice": ["круиз"]},
+        ],
+    }
+}
+
 
 def test_parse_frigate_cameras_hide_disabled_and_whitelist() -> None:
     recs = cameras.parse_frigate_cameras(
         SAMPLE_FRIGATE_CONFIG,
         SAMPLE_PTZ_INFO,
         hide_disabled=True,
+        aliases_cfg=SAMPLE_ALIASES,
+        ptz_cfg=SAMPLE_PTZ_CONFIG,
     )
     ids = [r.camera_id for r in recs]
     assert "camera_entry" not in ids
@@ -140,6 +166,8 @@ def test_build_camera_intent_scenarios_respects_yandex_4_phrase_limit() -> None:
         SAMPLE_FRIGATE_CONFIG,
         SAMPLE_PTZ_INFO,
         hide_disabled=True,
+        aliases_cfg=SAMPLE_ALIASES,
+        ptz_cfg=SAMPLE_PTZ_CONFIG,
     )
     scenarios = cameras.build_camera_intent_scenarios(recs)
     assert scenarios
@@ -164,6 +192,8 @@ def test_match_camera_voice_commands() -> None:
         SAMPLE_FRIGATE_CONFIG,
         SAMPLE_PTZ_INFO,
         hide_disabled=True,
+        aliases_cfg=SAMPLE_ALIASES,
+        ptz_cfg=SAMPLE_PTZ_CONFIG,
     )
     scenarios = cameras.build_camera_intent_scenarios(recs)
 
@@ -198,6 +228,13 @@ def test_lan_and_token_authorization() -> None:
     assert cameras.is_authorized_request("8.8.8.8", "secret", "secret", allow_lan_no_auth=True)
     assert not cameras.is_authorized_request("192.168.31.104", None, "secret", allow_lan_no_auth=False)
     assert cameras.is_authorized_request("192.168.31.104", "secret", "secret", allow_lan_no_auth=False)
+    assert not cameras.is_authorized_request(
+        "127.0.0.1",
+        None,
+        "secret",
+        allow_lan_no_auth=True,
+        headers={"X-Forwarded-For": "8.8.8.8"},
+    )
 
 
 def test_voice_replies_and_deep_link() -> None:
@@ -271,10 +308,17 @@ def test_normalize_grid_mode_and_merge_settings() -> None:
     assert cameras.normalize_grid_layout("2x2") == "2x2"
     assert cameras.normalize_grid_layout("invalid") == "auto"
 
-    recs = cameras.parse_frigate_cameras(SAMPLE_FRIGATE_CONFIG, SAMPLE_PTZ_INFO)
+    recs = cameras.parse_frigate_cameras(
+        SAMPLE_FRIGATE_CONFIG,
+        SAMPLE_PTZ_INFO,
+        aliases_cfg=SAMPLE_ALIASES,
+        ptz_cfg=SAMPLE_PTZ_CONFIG,
+    )
     base_opts = {
         const.CONF_CAMERAS_GRID_MODE: "snapshots",
         const.CONF_CAMERAS_FULLSCREEN_QUALITY: "main",
+        const.CONF_CAMERAS_ALIASES: SAMPLE_ALIASES,
+        const.CONF_CAMERAS_PTZ_CONFIG: SAMPLE_PTZ_CONFIG,
     }
     merged = cameras.merge_settings_into_options(
         base_opts,
@@ -472,6 +516,29 @@ def test_frontend_web_components_design_budget() -> None:
     }
     for path, marker in expected_tags.items():
         assert marker in path.read_text(encoding="utf-8"), f"Missing {marker} in {path.name}"
+
+
+def test_fullscreen_css_overlay_stacking_context() -> None:
+    css = (
+        Path(__file__).resolve().parents[1]
+        / "custom_components"
+        / "alice_tv_control"
+        / "frontend"
+        / "tv_cameras.css"
+    ).read_text(encoding="utf-8")
+
+    def _extract_z(selector: str) -> int:
+        m = re.search(rf"(?:^|\n){re.escape(selector)}\s*\{{([^}}]*)\}}", css)
+        assert m, f"Missing CSS rule for {selector}"
+        zm = re.search(r"z-index:\s*(\d+)\s*;", m.group(1))
+        assert zm, f"Missing numeric z-index in {selector}"
+        return int(zm.group(1))
+
+    z_stage = _extract_z(".video-stage")
+    z_ptz = _extract_z(".ptz-crosshair")
+    z_hud = _extract_z(".fs-hud")
+    assert z_ptz > z_stage, f".ptz-crosshair ({z_ptz}) must stack above .video-stage ({z_stage})"
+    assert z_hud > z_ptz, f".fs-hud ({z_hud}) must stack above .ptz-crosshair ({z_ptz})"
 
 
 def test_normalize_session_id_and_room_state_serialization() -> None:
@@ -691,6 +758,7 @@ def test_background_tasks_use_async_create_background_task() -> None:
             announce_fn=_noop,
             manual_bindings_fn=lambda *_a: {},
         )
+        cm.discover_room_media = lambda _hass: {}
         mgr._cameras = cameras.parse_frigate_cameras(SAMPLE_FRIGATE_CONFIG, SAMPLE_PTZ_INFO)
         mgr._all_cameras = list(mgr._cameras)
 
@@ -704,6 +772,103 @@ def test_background_tasks_use_async_create_background_task() -> None:
         await mgr.async_stop()
 
     asyncio.run(_run())
+
+
+def test_clean_install_defaults_have_no_hardcoded_lan_ips() -> None:
+    assert const.DEFAULT_FRIGATE_URL == ""
+    assert const.DEFAULT_GO2RTC_URL == ""
+    assert const.DEFAULT_CAMERAS_MOSAIC_URL == ""
+    assert const.DEFAULT_CAMERAS_GRID_MODE == "snapshots"
+    assert const.DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH is False
+    assert const.DEFAULT_CAMERA_ALIASES == {}
+    assert const.DEFAULT_CAMERA_PTZ_CONFIG == {}
+
+
+def test_derive_frigate_companion_urls() -> None:
+    assert cameras.derive_frigate_companion_urls("http://10.0.0.50:5000/") == (
+        "http://10.0.0.50:1984",
+        "http://10.0.0.50:8095",
+    )
+    assert cameras.derive_frigate_companion_urls("https://frigate.local:5000") == (
+        "https://frigate.local:1984",
+        "https://frigate.local:8095",
+    )
+    assert cameras.derive_frigate_companion_urls("http://[fd00::10]:5000") == (
+        "http://[fd00::10]:1984",
+        "http://[fd00::10]:8095",
+    )
+    assert cameras.derive_frigate_companion_urls("") == ("", "")
+    assert cameras.derive_frigate_companion_urls("not-a-url") == ("", "")
+
+
+def test_camera_manager_frigate_autodiscovery_and_legacy_mosaic_compat() -> None:
+    cm, _asyncio = _load_camera_manager()
+
+    class _FakeEntries:
+        @staticmethod
+        def async_entries(domain: str):
+            if domain == "frigate":
+                return [types.SimpleNamespace(data={"url": "http://10.0.0.50:5000/"})]
+            return []
+
+    class _FakeHass:
+        config_entries = _FakeEntries()
+        config = types.SimpleNamespace(path=lambda p: f"/tmp/{p}")
+
+    async def _noop(*_a, **_kw):
+        return None
+
+    # (a) Clean entry with Frigate config entry auto-derives frigate/go2rtc, defaults to snapshots
+    clean_entry = types.SimpleNamespace(options={const.CONF_CAMERAS_ENABLED: True})
+    mgr_clean = cm.AliceCameraManager(
+        _FakeHass(),
+        clean_entry,
+        wake_fn=_noop,
+        announce_fn=_noop,
+        manual_bindings_fn=lambda *_a: {},
+    )
+    assert mgr_clean.frigate_url == "http://10.0.0.50:5000"
+    assert mgr_clean.go2rtc_url == "http://10.0.0.50:1984"
+    assert mgr_clean.mosaic_url == ""
+    assert mgr_clean.grid_mode == const.GRID_MODE_SNAPSHOTS
+
+    # (b) Legacy entry with grid_mode='mosaic' and omitted cameras_mosaic_url derives :8095
+    legacy_entry = types.SimpleNamespace(
+        options={
+            const.CONF_CAMERAS_ENABLED: True,
+            const.CONF_FRIGATE_URL: "http://10.0.0.50:5000",
+            const.CONF_CAMERAS_GRID_MODE: const.GRID_MODE_MOSAIC,
+        }
+    )
+    mgr_legacy = cm.AliceCameraManager(
+        _FakeHass(),
+        legacy_entry,
+        wake_fn=_noop,
+        announce_fn=_noop,
+        manual_bindings_fn=lambda *_a: {},
+    )
+    assert mgr_legacy.mosaic_url == "http://10.0.0.50:8095"
+    assert mgr_legacy.grid_mode == const.GRID_MODE_MOSAIC
+
+    # (c) Explicit empty cameras_mosaic_url stays empty and falls back to snapshots
+    explicit_empty = types.SimpleNamespace(
+        options={
+            const.CONF_CAMERAS_ENABLED: True,
+            const.CONF_FRIGATE_URL: "http://10.0.0.50:5000",
+            const.CONF_CAMERAS_MOSAIC_URL: "",
+            const.CONF_CAMERAS_GRID_MODE: const.GRID_MODE_MOSAIC,
+        }
+    )
+    mgr_empty = cm.AliceCameraManager(
+        _FakeHass(),
+        explicit_empty,
+        wake_fn=_noop,
+        announce_fn=_noop,
+        manual_bindings_fn=lambda *_a: {},
+    )
+    assert mgr_empty.mosaic_url == ""
+    assert mgr_empty.grid_mode == const.GRID_MODE_SNAPSHOTS
+
 
 
 def test_apk_qr_svg_and_translations() -> None:
@@ -774,6 +939,308 @@ def test_ptz_list_presets_voice_command_and_reply() -> None:
 
     plain_reply = cameras.format_camera_presets_reply(plain_cam)
     assert plain_reply == "На камере Аквариум предустановок нет"
+
+
+def test_ptz_dispatch_non_blocking_supersedes_slow_move_and_cleans_up() -> None:
+    cm, asyncio = _load_camera_manager()
+
+    async def _run() -> None:
+        bg_calls: list[str] = []
+        fg_calls: int = 0
+        service_calls: list[tuple[str, str, dict]] = []
+        move_started = asyncio.Event()
+        move_cancelled = asyncio.Event()
+
+        class _FakeStates:
+            @staticmethod
+            def get(_eid):
+                return None
+
+        class _FakeServices:
+            async def async_call(self, domain, service, target=None, service_data=None, blocking=False):
+                service_calls.append((domain, service, dict(service_data or {})))
+                if (service_data or {}).get("action") == "move":
+                    move_started.set()
+                    try:
+                        await asyncio.sleep(5.0)
+                    except asyncio.CancelledError:
+                        move_cancelled.set()
+                        raise
+
+        class _FakeHass:
+            states = _FakeStates()
+            services = _FakeServices()
+            config = types.SimpleNamespace(path=lambda p: f"/tmp/{p}")
+
+            def async_create_background_task(self, coro, *, name: str):
+                bg_calls.append(name)
+                return asyncio.create_task(coro)
+
+            def async_create_task(self, coro):
+                nonlocal fg_calls
+                fg_calls += 1
+                return asyncio.create_task(coro)
+
+        entry = types.SimpleNamespace(options={const.CONF_CAMERAS_ENABLED: True})
+
+        async def _noop(*_a, **_kw):
+            return None
+
+        mgr = cm.AliceCameraManager(
+            _FakeHass(),
+            entry,
+            wake_fn=_noop,
+            announce_fn=_noop,
+            manual_bindings_fn=lambda *_a: {},
+        )
+        cm.discover_room_media = lambda _hass: {}
+        mgr._cameras = cameras.parse_frigate_cameras(
+            SAMPLE_FRIGATE_CONFIG,
+            SAMPLE_PTZ_INFO,
+            aliases_cfg=SAMPLE_ALIASES,
+            ptz_cfg=SAMPLE_PTZ_CONFIG,
+        )
+        mgr._all_cameras = list(mgr._cameras)
+
+        # ptz_move must return immediately without awaiting slow ONVIF call
+        t0 = asyncio.get_running_loop().time()
+        res = await mgr.async_execute_action(
+            action=const.CAM_ACT_PTZ_MOVE,
+            area_id="gostinaia",
+            session_id="tv:gostinaia",
+            camera_id="camera_street_pole",
+            argument="left",
+        )
+        elapsed = asyncio.get_running_loop().time() - t0
+        assert res["ok"] is True
+        assert elapsed < 0.25
+
+        await asyncio.wait_for(move_started.wait(), timeout=1.0)
+        assert "alice_tv_control_ptz_camera_street_pole" in bg_calls
+        assert "alice_tv_control_auto_return_camera_street_pole" in bg_calls
+        assert fg_calls == 0
+
+        # ptz_stop must supersede/cancel the slow in-flight move and dispatch stop immediately
+        res_stop = await mgr.async_execute_action(
+            action=const.CAM_ACT_PTZ_STOP,
+            area_id="gostinaia",
+            session_id="tv:gostinaia",
+            camera_id="camera_street_pole",
+        )
+        assert res_stop["ok"] is True
+        await asyncio.wait_for(move_cancelled.wait(), timeout=1.0)
+        await asyncio.sleep(0.02)
+        assert any(sc[2].get("action") == "stop" for sc in service_calls)
+
+        await mgr.async_stop()
+        assert mgr._ptz_dispatch_tasks == {}
+        assert mgr._ptz_stop_tasks == {}
+        assert mgr._ptz_active_motion == {}
+        assert mgr._auto_return_tasks == {}
+
+    asyncio.run(_run())
+
+
+def test_ptz_sequential_step_clamp_and_keep_moving_extension() -> None:
+    import asyncio
+
+    const = _load_submodule("const")
+    cameras = _load_submodule("cameras")
+    cm = _load_submodule("camera_manager")
+
+    recs = cameras.parse_frigate_cameras(
+        SAMPLE_FRIGATE_CONFIG,
+        SAMPLE_PTZ_INFO,
+        aliases_cfg=SAMPLE_ALIASES,
+        ptz_cfg=SAMPLE_PTZ_CONFIG,
+    )
+    m_fine = cameras.merge_settings_into_options(
+        {}, {"general": {"ptz_step_seconds": 0.15}}, known_cameras=recs
+    )
+    assert m_fine[const.CONF_CAMERAS_PTZ_STEP_SECONDS] == 0.15
+    m_low = cameras.merge_settings_into_options(
+        {}, {"general": {"ptz_step_seconds": 0.02}}, known_cameras=recs
+    )
+    assert m_low[const.CONF_CAMERAS_PTZ_STEP_SECONDS] == 0.1
+
+    async def _run() -> None:
+        calls: list[dict[str, str]] = []
+
+        class _FakeStates:
+            @staticmethod
+            def get(_eid):
+                return None
+
+        class _FakeServices:
+            async def async_call(self, _d, _s, target=None, service_data=None, blocking=False):
+                calls.append(dict(service_data or {}))
+
+        class _FakeHass:
+            states = _FakeStates()
+            services = _FakeServices()
+            config = types.SimpleNamespace(path=lambda p: f"/tmp/{p}")
+
+            def async_create_background_task(self, coro, *, name: str):
+                return asyncio.create_task(coro)
+
+            def async_create_task(self, coro):
+                return asyncio.create_task(coro)
+
+        entry = types.SimpleNamespace(
+            options={
+                const.CONF_CAMERAS_ENABLED: True,
+                const.CONF_CAMERAS_PTZ_STEP_SECONDS: 0.12,
+            }
+        )
+
+        async def _noop(*_a, **_kw):
+            return None
+
+        mgr = cm.AliceCameraManager(
+            _FakeHass(),
+            entry,
+            wake_fn=_noop,
+            announce_fn=_noop,
+            manual_bindings_fn=lambda *_a: {},
+        )
+        cm.discover_room_media = lambda _hass: {}
+        mgr._cameras = recs
+        mgr._all_cameras = list(recs)
+
+        await mgr.async_execute_action(
+            action=const.CAM_ACT_PTZ_MOVE,
+            area_id="gostinaia",
+            session_id="tv:gostinaia",
+            camera_id="camera_street_pole",
+            argument="right",
+            timed_ptz=True,
+        )
+        await asyncio.sleep(0.03)
+        assert [c.get("action") for c in calls] == ["move"]
+
+        # Extending active motion via keep_moving must NOT send a duplicate move
+        await mgr.async_execute_action(
+            action=const.CAM_ACT_PTZ_MOVE,
+            area_id="gostinaia",
+            session_id="tv:gostinaia",
+            camera_id="camera_street_pole",
+            argument="right",
+            keep_moving=True,
+        )
+        await asyncio.sleep(0.18)
+        assert [c.get("action") for c in calls] == ["move"]
+
+        # Releasing calls explicit stop cleanly
+        await mgr.async_execute_action(
+            action=const.CAM_ACT_PTZ_STOP,
+            area_id="gostinaia",
+            session_id="tv:gostinaia",
+            camera_id="camera_street_pole",
+        )
+        await asyncio.sleep(0.03)
+        assert [c.get("action") for c in calls] == ["move", "stop"]
+
+        await mgr.async_stop()
+
+    asyncio.run(_run())
+
+
+def test_clean_install_defaults_have_no_hardcoded_lan_ips() -> None:
+    assert const.DEFAULT_FRIGATE_URL == ""
+    assert const.DEFAULT_GO2RTC_URL == ""
+    assert const.DEFAULT_CAMERAS_MOSAIC_URL == ""
+    assert const.DEFAULT_CAMERAS_GRID_MODE == "snapshots"
+    assert const.DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH is False
+    assert const.DEFAULT_CAMERA_ALIASES == {}
+    assert const.DEFAULT_CAMERA_PTZ_CONFIG == {}
+
+
+def test_derive_frigate_companion_urls() -> None:
+    assert cameras.derive_frigate_companion_urls("http://10.0.0.50:5000/") == (
+        "http://10.0.0.50:1984",
+        "http://10.0.0.50:8095",
+    )
+    assert cameras.derive_frigate_companion_urls("https://frigate.local:5000") == (
+        "https://frigate.local:1984",
+        "https://frigate.local:8095",
+    )
+    assert cameras.derive_frigate_companion_urls("http://[fd00::10]:5000") == (
+        "http://[fd00::10]:1984",
+        "http://[fd00::10]:8095",
+    )
+    assert cameras.derive_frigate_companion_urls("") == ("", "")
+    assert cameras.derive_frigate_companion_urls("not-a-url") == ("", "")
+
+
+def test_camera_manager_frigate_autodiscovery_and_legacy_mosaic_compat() -> None:
+    cm, _asyncio = _load_camera_manager()
+
+    class _FakeEntries:
+        @staticmethod
+        def async_entries(domain: str):
+            if domain == "frigate":
+                return [types.SimpleNamespace(data={"url": "http://10.0.0.50:5000/"})]
+            return []
+
+    class _FakeHass:
+        config_entries = _FakeEntries()
+        config = types.SimpleNamespace(path=lambda p: f"/tmp/{p}")
+
+    async def _noop(*_a, **_kw):
+        return None
+
+    # (a) Clean entry with Frigate config entry auto-derives frigate/go2rtc, defaults to snapshots
+    clean_entry = types.SimpleNamespace(options={const.CONF_CAMERAS_ENABLED: True})
+    mgr_clean = cm.AliceCameraManager(
+        _FakeHass(),
+        clean_entry,
+        wake_fn=_noop,
+        announce_fn=_noop,
+        manual_bindings_fn=lambda *_a: {},
+    )
+    assert mgr_clean.frigate_url == "http://10.0.0.50:5000"
+    assert mgr_clean.go2rtc_url == "http://10.0.0.50:1984"
+    assert mgr_clean.mosaic_url == ""
+    assert mgr_clean.grid_mode == const.GRID_MODE_SNAPSHOTS
+
+    # (b) Legacy entry with grid_mode='mosaic' and omitted cameras_mosaic_url derives :8095
+    legacy_entry = types.SimpleNamespace(
+        options={
+            const.CONF_CAMERAS_ENABLED: True,
+            const.CONF_FRIGATE_URL: "http://10.0.0.50:5000",
+            const.CONF_CAMERAS_GRID_MODE: const.GRID_MODE_MOSAIC,
+        }
+    )
+    mgr_legacy = cm.AliceCameraManager(
+        _FakeHass(),
+        legacy_entry,
+        wake_fn=_noop,
+        announce_fn=_noop,
+        manual_bindings_fn=lambda *_a: {},
+    )
+    assert mgr_legacy.mosaic_url == "http://10.0.0.50:8095"
+    assert mgr_legacy.grid_mode == const.GRID_MODE_MOSAIC
+
+    # (c) Explicit empty cameras_mosaic_url stays empty and falls back to snapshots
+    explicit_empty = types.SimpleNamespace(
+        options={
+            const.CONF_CAMERAS_ENABLED: True,
+            const.CONF_FRIGATE_URL: "http://10.0.0.50:5000",
+            const.CONF_CAMERAS_MOSAIC_URL: "",
+            const.CONF_CAMERAS_GRID_MODE: const.GRID_MODE_MOSAIC,
+        }
+    )
+    mgr_empty = cm.AliceCameraManager(
+        _FakeHass(),
+        explicit_empty,
+        wake_fn=_noop,
+        announce_fn=_noop,
+        manual_bindings_fn=lambda *_a: {},
+    )
+    assert mgr_empty.mosaic_url == ""
+    assert mgr_empty.grid_mode == const.GRID_MODE_SNAPSHOTS
+
+
 
 
 

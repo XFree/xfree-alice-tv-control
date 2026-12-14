@@ -22,6 +22,16 @@ export function withToken(url, token) {
   return `${url}${sep}token=${encodeURIComponent(token)}`;
 }
 
+export function stripTokenFromUrl() {
+  try {
+    const u = new URL(window.location.href);
+    if (!u.searchParams.has("token")) return;
+    u.searchParams.delete("token");
+    const next = u.pathname + (u.searchParams.toString() ? `?${u.searchParams.toString()}` : "") + u.hash;
+    window.history.replaceState(null, "", next);
+  } catch (_) {}
+}
+
 export function cycleOption(list, curVal, dir = 1) {
   if (!list || list.length === 0) return curVal;
   const idx = list.indexOf(curVal);

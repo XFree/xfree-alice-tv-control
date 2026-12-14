@@ -424,21 +424,22 @@ CONF_CAMERAS_LIVE_ROTATION_SECONDS: Final = "cameras_live_rotation_seconds"
 CONF_CAMERAS_FILL_IDLE_SLOTS: Final = "cameras_fill_idle_slots"
 CONF_CAMERAS_SIDEBAR_PANEL: Final = "cameras_sidebar_panel"
 CONF_CAMERAS_MOSAIC_URL: Final = "cameras_mosaic_url"
+CONF_CAMERAS_PAIRED_DEVICES: Final = "cameras_paired_devices"
 
 DEFAULT_CAMERAS_ENABLED: Final = False
-DEFAULT_FRIGATE_URL: Final = "http://192.168.31.140:5000"
-DEFAULT_GO2RTC_URL: Final = "http://192.168.31.140:1984"
-DEFAULT_CAMERAS_MOSAIC_URL: Final = "http://192.168.31.140:8095"
+DEFAULT_FRIGATE_URL: Final = ""
+DEFAULT_GO2RTC_URL: Final = ""
+DEFAULT_CAMERAS_MOSAIC_URL: Final = ""
 DEFAULT_CAMERAS_HIDE_DISABLED: Final = True
 DEFAULT_CAMERAS_VOICE_RESPONSES: Final = True
 DEFAULT_CAMERAS_APP_URI: Final = "alicecam://open"
 DEFAULT_CAMERAS_APK_URL: Final = (
     "https://github.com/XFree/xfree-alice-tv-control/releases/latest/download/alice-tv-cameras.apk"
 )
-DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH: Final = True
-DEFAULT_CAMERAS_PTZ_STEP_SECONDS: Final = 0.6
+DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH: Final = False
+DEFAULT_CAMERAS_PTZ_STEP_SECONDS: Final = 0.3
 DEFAULT_CAMERAS_FULLSCREEN_QUALITY: Final = "main"
-DEFAULT_CAMERAS_GRID_MODE: Final = "mosaic"
+DEFAULT_CAMERAS_GRID_MODE: Final = "snapshots"
 DEFAULT_CAMERAS_GRID_LAYOUT: Final = "auto"
 VALID_GRID_LAYOUTS: Final[tuple[str, ...]] = ("auto", "2x2", "3x2", "3x3", "4x3")
 DEFAULT_CAMERAS_GRID_FPS: Final = 2.5
@@ -488,6 +489,19 @@ CAM_ACT_FOCUS_CAMERA: Final = "focus_camera"
 CAM_ACT_CAST_TO_TV: Final = "cast_to_tv"
 PTZ_MANUAL_WATCHDOG_SECONDS: Final = 6.0
 
+PTZ_CAMERA_ACTIONS: Final[frozenset[str]] = frozenset(
+    {
+        CAM_ACT_PTZ_MOVE,
+        CAM_ACT_PTZ_STOP,
+        CAM_ACT_PTZ_ZOOM,
+        CAM_ACT_PTZ_PRESET,
+        CAM_ACT_PTZ_HOME,
+        CAM_ACT_PTZ_TRACK_ON,
+        CAM_ACT_PTZ_TRACK_OFF,
+        CAM_ACT_PTZ_HOLD_TOGGLE,
+    }
+)
+
 ALL_CAMERA_ACTIONS: Final[tuple[str, ...]] = (
     CAM_ACT_SHOW_GRID,
     CAM_ACT_SELECT_CAMERA,
@@ -509,91 +523,8 @@ ALL_CAMERA_ACTIONS: Final[tuple[str, ...]] = (
     CAM_ACT_CAST_TO_TV,
 )
 
-# Default camera aliases (Russian UI names + voice phrase stems)
-DEFAULT_CAMERA_ALIASES: Final[dict[str, dict[str, Any]]] = {
-    "camera_street_pole": {
-        "name": "Столб (улица)",
-        "phrases": ["столб", "ворота"],
-    },
-    "camera_hall": {
-        "name": "Гостиная",
-        "phrases": ["гостиную", "гостиная"],
-    },
-    "camera_hallway": {
-        "name": "Прихожая",
-        "phrases": ["прихожую", "прихожая"],
-    },
-    "camera_floor2": {
-        "name": "Второй этаж",
-        "phrases": ["второй этаж", "втором этаже"],
-    },
-    "camera_feeder": {
-        "name": "Кормушка",
-        "phrases": ["кормушку", "кормушка"],
-    },
-    "camera_utility": {
-        "name": "Техпомещение",
-        "phrases": ["техпомещение", "котельную"],
-    },
-    "camera_aquarium": {
-        "name": "Аквариум",
-        "phrases": ["аквариум"],
-        "grid_policy": "always_snapshot",
-    },
-    "camera_entry": {
-        "name": "Вход",
-        "phrases": ["вход", "крыльцо"],
-    },
-    "camera_parking_zoom": {
-        "name": "Парковка PTZ",
-        "phrases": ["парковку", "парковка"],
-    },
-    "camera_parking_static": {
-        "name": "Парковка обзор",
-        "phrases": ["парковка обзор"],
-    },
-    "camera_street": {
-        "name": "Улица",
-        "phrases": ["улицу", "улица"],
-    },
-    "camera_terrasa": {
-        "name": "Терраса",
-        "phrases": ["террасу", "терраса"],
-    },
-}
+# Optional per-camera aliases and PTZ preset overrides (empty out-of-the-box; configured in UI/JSON)
+DEFAULT_CAMERA_ALIASES: Final[dict[str, dict[str, Any]]] = {}
 
-# Default PTZ preset mappings & auto-return policies per camera
-DEFAULT_CAMERA_PTZ_CONFIG: Final[dict[str, dict[str, Any]]] = {
-    "camera_street_pole": {
-        "home_preset": "preset002",
-        "pre_return_preset": "preset081",
-        "auto_return_seconds": 180,
-        "whitelist_only": True,
-        "track_on_preset": "preset080",
-        "track_off_preset": "preset081",
-        "presets": [
-            {"id": "preset002", "label": "Дом", "role": "home", "voice": ["дом", "домой"]},
-            {
-                "id": "preset080",
-                "label": "Слежение вкл",
-                "role": "track_on",
-                "voice": ["слежение вкл"],
-            },
-            {
-                "id": "preset081",
-                "label": "Слежение выкл",
-                "role": "track_off",
-                "voice": ["слежение выкл"],
-            },
-            {"id": "preset090", "label": "ИК авто", "voice": []},
-            {"id": "preset088", "label": "ИК вкл", "voice": []},
-            {"id": "preset089", "label": "ИК выкл", "voice": []},
-            {"id": "preset082", "label": "Сигнальный свет вкл", "voice": []},
-            {"id": "preset083", "label": "Сигнальный свет выкл", "voice": []},
-            {"id": "preset071", "label": "Круиз", "voice": ["круиз"]},
-            {"id": "preset099", "label": "Гориз. скан", "voice": []},
-            {"id": "preset062", "label": "Автофокус AF", "voice": []},
-            {"id": "preset064", "label": "Zoom AF (KF)", "voice": []},
-        ],
-    }
-}
+# Optional per-camera PTZ preset mappings & auto-return policies (empty out-of-the-box)
+DEFAULT_CAMERA_PTZ_CONFIG: Final[dict[str, dict[str, Any]]] = {}

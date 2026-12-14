@@ -8,8 +8,9 @@ import hmac
 import io
 import ipaddress
 import re
+import socket
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from .const import (
     CAM_ACT_CLOSE,
@@ -52,6 +53,7 @@ from .const import (
     VALID_GRID_LAYOUTS,
     VALID_GRID_POLICIES,
 )
+from .pairing import has_proxy_headers
 from .router import normalize_phrase
 from .templates import MAX_YANDEX_PHRASES_PER_SCENARIO
 
@@ -66,6 +68,35 @@ def normalize_session_id(raw: str | None, *, area_id: str) -> str:
     if val and SESSION_ID_RE.match(val):
         return val
     return f"tv:{area_id}"
+
+
+def derive_frigate_companion_urls(frigate_url: str) -> tuple[str, str]:
+    """Derive default `(go2rtc_url, mosaic_url)` on `:1984` and `:8095` from a Frigate URL."""
+    raw = (frigate_url or "").strip().rstrip("/")
+    if not raw:
+        return ("", "")
+    parsed = urlsplit(raw)
+    if not parsed.scheme or not parsed.hostname:
+        return ("", "")
+    host = parsed.hostname
+    host_fmt = f"[{host}]" if ":" in host else host
+    return (
+        f"{parsed.scheme}://{host_fmt}:1984",
+        f"{parsed.scheme}://{host_fmt}:8095",
+    )
+
+
+def detect_local_lan_ip() -> str:
+    """Detect primary non-loopback LAN IPv4 address without sending network traffic."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("1.1.1.1", 80))
+            ip = str(sock.getsockname()[0] or "").strip()
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        return ""
+    return ""
 
 
 def sort_sensor_prefixes(prefixes: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -821,14 +852,15 @@ def is_authorized_request(
     expected_token: str | None,
     *,
     allow_lan_no_auth: bool = True,
+    headers: Mapping[str, str] | None = None,
 ) -> bool:
-    """Authorize TV/browser requests via explicit token or private/loopback LAN IP."""
+    """Authorize TV/browser requests via explicit token or direct private/loopback LAN IP."""
     exp = (expected_token or "").strip()
     prov = (provided_token or "").strip()
     if exp and prov and hmac.compare_digest(prov, exp):
         return True
 
-    if not allow_lan_no_auth or not remote_ip:
+    if not allow_lan_no_auth or not remote_ip or has_proxy_headers(headers):
         return False
 
     clean_ip = remote_ip.strip().split("%", 1)[0]
@@ -1071,7 +1103,7 @@ def merge_settings_into_options(
         if "ptz_step_seconds" in general:
             try:
                 opts[CONF_CAMERAS_PTZ_STEP_SECONDS] = max(
-                    0.2, min(3.0, round(float(general["ptz_step_seconds"]), 1))
+                    0.1, min(2.0, round(float(general["ptz_step_seconds"]), 2))
                 )
             except (TypeError, ValueError):
                 pass

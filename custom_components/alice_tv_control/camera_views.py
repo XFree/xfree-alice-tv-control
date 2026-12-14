@@ -28,7 +28,18 @@ from .const import (
     DATA_CAMERA_MANAGER,
     DEFAULT_CAMERAS_APK_URL,
     DOMAIN,
+    PTZ_CAMERA_ACTIONS,
     SERVICE_SYNC_INTENTS,
+)
+from .pairing import (
+    AuthResult,
+    DEVICE_ROLE_ADMIN,
+    DEVICE_ROLE_PTZ,
+    PAIRING_TTL_SECONDS,
+    build_pair_deep_link,
+    has_proxy_headers,
+    is_private_lan_ip,
+    role_allows,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -60,13 +71,47 @@ def _extract_token(request: web.Request) -> str | None:
     return None
 
 
-def _authorize(request: web.Request, mgr: AliceCameraManager) -> bool:
-    return is_authorized_request(
+def _authorize(request: web.Request, mgr: AliceCameraManager) -> AuthResult:
+    return mgr.authorize_http_request(
         request.remote,
         _extract_token(request),
-        mgr.access_token,
-        allow_lan_no_auth=mgr.allow_lan_no_auth,
+        request.headers,
     )
+
+
+_PANEL_AUTH_HTML = """<!doctype html>
+<html lang="ru">
+  <head><meta charset="utf-8" /><title>Alice TV Камеры</title></head>
+  <body style="background:#0b1018;color:#e5e7eb;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+    <div id="msg">Авторизация панели Home Assistant...</div>
+    <script>
+      (async () => {
+        try {
+          const raw = localStorage.getItem("hassTokens");
+          const parsed = raw ? JSON.parse(raw) : null;
+          const tok = parsed && parsed.access_token;
+          if (!tok) {
+            document.getElementById("msg").textContent = "Откройте эту страницу внутри авторизованного Home Assistant.";
+            return;
+          }
+          const resp = await fetch("/api/alice_tv_control/panel/auth", {
+            method: "POST",
+            headers: { "Authorization": "Bearer " + tok },
+            credentials: "same-origin"
+          });
+          if (resp.ok) {
+            window.location.reload();
+          } else {
+            document.getElementById("msg").textContent = "Ошибка авторизации панели (" + resp.status + ").";
+          }
+        } catch (err) {
+          document.getElementById("msg").textContent = "Требуется авторизация Home Assistant.";
+        }
+      })();
+    </script>
+  </body>
+</html>
+"""
 
 
 class TvCamerasPageView(HomeAssistantView):
@@ -81,7 +126,15 @@ class TvCamerasPageView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="Alice TV Control cameras module is disabled")
-        if not _authorize(request, mgr):
+        is_panel = (request.query.get("panel") or "").strip().lower() in ("1", "true")
+        auth = _authorize(request, mgr)
+        if not auth.ok:
+            if is_panel:
+                return web.Response(
+                    text=_PANEL_AUTH_HTML,
+                    content_type="text/html",
+                    headers={"Cache-Control": "no-store, no-cache, max-age=0"},
+                )
             return web.Response(status=403, text="Forbidden")
 
         html_path = FRONTEND_DIR / "tv_cameras.html"
@@ -98,7 +151,6 @@ class TvCamerasPageView(HomeAssistantView):
         initial_mode = (request.query.get("mode") or "").strip() or None
         raw_grid_mode = (request.query.get("grid_mode") or "").strip().lower()
         grid_mode_override = normalize_grid_mode(raw_grid_mode) if raw_grid_mode else None
-        is_panel = (request.query.get("panel") or "").strip().lower() in ("1", "true")
         token = _extract_token(request) or ""
 
         state_payload = mgr.build_state_payload(area, session_id=raw_session or None)
@@ -111,6 +163,7 @@ class TvCamerasPageView(HomeAssistantView):
             "gridModeOverride": grid_mode_override,
             "isPanel": is_panel,
             "token": token,
+            "role": auth.role,
             "state": state_payload,
         }
         html = raw_html.replace(
@@ -118,7 +171,7 @@ class TvCamerasPageView(HomeAssistantView):
             "= " + json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/"),
             1,
         )
-        ver_suffix = "v=5"
+        ver_suffix = "v=8"
         if token:
             from urllib.parse import quote
             q_tok = quote(token, safe="")
@@ -165,7 +218,7 @@ class TvCamerasAssetView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        if not _authorize(request, mgr).ok:
             return web.Response(status=403, text="Forbidden")
 
         rel = asset_path.strip("/")
@@ -207,7 +260,7 @@ class TvCamerasApkView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        if not _authorize(request, mgr).ok:
             return web.Response(status=403, text="Forbidden")
 
         local_apk = mgr.find_local_apk_path()
@@ -262,7 +315,7 @@ class TvCamerasStateView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        if not _authorize(request, mgr).ok:
             return web.Response(status=403, text="Forbidden")
 
         force = request.query.get("refresh") in ("1", "true")
@@ -286,7 +339,7 @@ class TvCamerasEventsView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        if not _authorize(request, mgr).ok:
             return web.Response(status=403, text="Forbidden")
 
         area = (request.query.get("area") or mgr.default_area_id()).strip()
@@ -340,7 +393,8 @@ class TvCamerasActionView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        auth = _authorize(request, mgr)
+        if not auth.ok:
             return web.Response(status=403, text="Forbidden")
 
         try:
@@ -351,12 +405,15 @@ class TvCamerasActionView(HomeAssistantView):
         action = str(body.get("action") or "").strip()
         if action not in ALL_CAMERA_ACTIONS:
             return web.Response(status=400, text="unknown action")
+        if action in PTZ_CAMERA_ACTIONS and not role_allows(auth.role, DEVICE_ROLE_PTZ):
+            return web.Response(status=403, text="Forbidden: view-only device")
 
         area = str(body.get("area_id") or mgr.default_area_id()).strip()
         session_id = str(body.get("session_id") or "").strip() or None
         camera_id = str(body.get("camera_id") or "").strip() or None
         argument = str(body.get("argument") or "").strip() or None
         timed_ptz = bool(body.get("timed", False))
+        keep_moving = bool(body.get("keep_moving", False))
 
         result = await mgr.async_execute_action(
             action=action,
@@ -365,6 +422,7 @@ class TvCamerasActionView(HomeAssistantView):
             camera_id=camera_id,
             argument=argument,
             timed_ptz=timed_ptz,
+            keep_moving=keep_moving,
             from_voice=False,
         )
         return web.json_response(result)
@@ -382,7 +440,7 @@ class TvCamerasSnapshotView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        if not _authorize(request, mgr).ok:
             return web.Response(status=403, text="Forbidden")
         if not CAMERA_ID_RE.match(camera):
             return web.Response(status=400, text="invalid camera")
@@ -431,7 +489,7 @@ class TvCamerasWebRtcView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        if not _authorize(request, mgr).ok:
             return web.Response(status=403, text="Forbidden")
         if not STREAM_ID_RE.match(stream):
             return web.Response(status=400, text="invalid stream")
@@ -464,7 +522,7 @@ class TvCamerasMp4StreamView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        if not _authorize(request, mgr).ok:
             return web.Response(status=403, text="Forbidden")
         if not STREAM_ID_RE.match(stream):
             return web.Response(status=400, text="invalid stream")
@@ -508,7 +566,7 @@ class TvCamerasMosaicLayoutView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        if not _authorize(request, mgr).ok:
             return web.Response(status=403, text="Forbidden")
 
         raw_layout = request.query.get("layout")
@@ -536,7 +594,7 @@ class TvCamerasSettingsView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        if not _authorize(request, mgr).ok:
             return web.Response(status=403, text="Forbidden")
 
         area = (request.query.get("area") or mgr.default_area_id()).strip()
@@ -548,8 +606,11 @@ class TvCamerasSettingsView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        auth = _authorize(request, mgr)
+        if not auth.ok:
             return web.Response(status=403, text="Forbidden")
+        if not role_allows(auth.role, DEVICE_ROLE_PTZ):
+            return web.Response(status=403, text="Forbidden: view-only device")
 
         try:
             body: dict[str, Any] = await request.json()
@@ -582,8 +643,11 @@ class TvCamerasSyncIntentsView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        auth = _authorize(request, mgr)
+        if not auth.ok:
             return web.Response(status=403, text="Forbidden")
+        if not role_allows(auth.role, DEVICE_ROLE_ADMIN):
+            return web.Response(status=403, text="Forbidden: admin role required")
 
         res = await hass.services.async_call(
             DOMAIN,
@@ -606,7 +670,8 @@ class TvCamerasWsView(HomeAssistantView):
         mgr = _get_manager(hass)
         if not mgr:
             return web.Response(status=503, text="disabled")
-        if not _authorize(request, mgr):
+        auth = _authorize(request, mgr)
+        if not auth.ok:
             return web.Response(status=403, text="Forbidden")
 
         area = (request.query.get("area") or mgr.default_area_id()).strip()
@@ -699,6 +764,13 @@ class TvCamerasWsView(HomeAssistantView):
                     if act not in ALL_CAMERA_ACTIONS:
                         await _send_reply(req_id, ok=False, error="unknown action")
                         continue
+                    if act in PTZ_CAMERA_ACTIONS and not role_allows(
+                        auth.role, DEVICE_ROLE_PTZ
+                    ):
+                        await _send_reply(
+                            req_id, ok=False, error="forbidden: view-only device"
+                        )
+                        continue
                     act_area = str(data.get("area_id") or aid).strip() or aid
                     res = await mgr.async_execute_action(
                         action=act,
@@ -707,6 +779,7 @@ class TvCamerasWsView(HomeAssistantView):
                         camera_id=str(data.get("camera_id") or "").strip() or None,
                         argument=str(data.get("argument") or "").strip() or None,
                         timed_ptz=bool(data.get("timed", False)),
+                        keep_moving=bool(data.get("keep_moving", False)),
                         from_voice=False,
                     )
                     await _send_reply(req_id, ok=True, data=res)
@@ -740,6 +813,11 @@ class TvCamerasWsView(HomeAssistantView):
                     payload = await mgr.async_get_settings_payload(q_area)
                     await _send_reply(req_id, ok=True, data=payload)
                 elif mtype == "save_settings":
+                    if not role_allows(auth.role, DEVICE_ROLE_PTZ):
+                        await _send_reply(
+                            req_id, ok=False, error="forbidden: view-only device"
+                        )
+                        continue
                     payload = data.get("payload")
                     if not isinstance(payload, dict):
                         await _send_reply(req_id, ok=False, error="expected object")
@@ -755,6 +833,11 @@ class TvCamerasWsView(HomeAssistantView):
                     aid = s_area or aid
                     await _send_reply(req_id, ok=True, data=res)
                 elif mtype == "sync_intents":
+                    if not role_allows(auth.role, DEVICE_ROLE_ADMIN):
+                        await _send_reply(
+                            req_id, ok=False, error="forbidden: admin role required"
+                        )
+                        continue
                     res = await hass.services.async_call(
                         DOMAIN,
                         SERVICE_SYNC_INTENTS,
@@ -776,12 +859,177 @@ class TvCamerasWsView(HomeAssistantView):
         return ws
 
 
+class TvCamerasPanelAuthView(HomeAssistantView):
+    """Exchange HA logged-in Bearer token for an HttpOnly panel camera cookie."""
+
+    url = "/api/alice_tv_control/panel/auth"
+    name = "api:alice_tv_control:panel_auth"
+    requires_auth = True
+
+    async def post(self, request: web.Request) -> web.Response:
+        hass: HomeAssistant = request.app["hass"]
+        mgr = _get_manager(hass)
+        if not mgr:
+            return web.Response(status=503, text="disabled")
+        tok = mgr.pairing.issue_panel_session_token()
+        resp = web.json_response({"ok": True})
+        resp.set_cookie(
+            "alice_cam_token",
+            tok,
+            path="/api/alice_tv_control/",
+            httponly=True,
+            samesite="Lax",
+        )
+        return resp
+
+
+class TvCamerasPairStartView(HomeAssistantView):
+    """Initiate a LAN-only 6-digit TV pairing session awaiting admin approval."""
+
+    url = "/api/alice_tv_control/pair/start"
+    name = "api:alice_tv_control:pair_start"
+    requires_auth = False
+
+    async def post(self, request: web.Request) -> web.Response:
+        hass: HomeAssistant = request.app["hass"]
+        mgr = _get_manager(hass)
+        if not mgr:
+            return web.Response(status=503, text="disabled")
+        if has_proxy_headers(request.headers) or not is_private_lan_ip(request.remote):
+            return web.Response(status=403, text="LAN pairing only")
+        body: dict[str, Any] = {}
+        try:
+            raw = await request.json()
+            if isinstance(raw, dict):
+                body = raw
+        except Exception:  # noqa: BLE001
+            pass
+        device_name = str(body.get("device_name") or "Android TV").strip()
+        area_id = str(body.get("area_id") or "").strip()
+        pending = mgr.pairing.start_tv_pairing(
+            device_name, request.remote or "", area_id=area_id
+        )
+        hass.async_create_task(mgr.async_notify_pending_pairing(pending))
+        return web.json_response(
+            {
+                "code": pending.code_display,
+                "secret": pending.poll_secret,
+                "expires_in": int(PAIRING_TTL_SECONDS),
+            },
+            headers={"Cache-Control": "no-store, no-cache, max-age=0"},
+        )
+
+
+class TvCamerasPairStatusView(HomeAssistantView):
+    """Poll status of a 6-digit TV pairing session using its poll secret."""
+
+    url = "/api/alice_tv_control/pair/status"
+    name = "api:alice_tv_control:pair_status"
+    requires_auth = False
+
+    async def get(self, request: web.Request) -> web.Response:
+        hass: HomeAssistant = request.app["hass"]
+        mgr = _get_manager(hass)
+        if not mgr:
+            return web.Response(status=503, text="disabled")
+        if has_proxy_headers(request.headers) or not is_private_lan_ip(request.remote):
+            return web.Response(status=403, text="LAN pairing only")
+        code = str(request.query.get("code") or "").strip()
+        secret = str(request.query.get("secret") or "").strip()
+        res = mgr.pairing.poll_tv_pairing(code, secret)
+        return web.json_response(
+            res,
+            headers={"Cache-Control": "no-store, no-cache, max-age=0"},
+        )
+
+
+class TvCamerasPairExchangeView(HomeAssistantView):
+    """Atomically exchange a single-use QR/voice code for a scoped device token."""
+
+    url = "/api/alice_tv_control/pair/exchange"
+    name = "api:alice_tv_control:pair_exchange"
+    requires_auth = False
+
+    async def post(self, request: web.Request) -> web.Response:
+        hass: HomeAssistant = request.app["hass"]
+        mgr = _get_manager(hass)
+        if not mgr:
+            return web.Response(status=503, text="disabled")
+        try:
+            body: dict[str, Any] = await request.json()
+        except Exception:  # noqa: BLE001
+            return web.Response(status=400, text="invalid json")
+        if not isinstance(body, dict):
+            return web.Response(status=400, text="expected json object")
+        code = str(body.get("code") or "").strip()
+        device_name = str(body.get("device_name") or "").strip()
+        exchanged = mgr.pairing.exchange_qr_code(
+            code, device_name=device_name, remote_ip=request.remote or ""
+        )
+        if exchanged is None:
+            return web.Response(status=403, text="invalid or expired pairing code")
+        dev_id, record, raw_token = exchanged
+        await mgr.async_add_paired_device(dev_id, record)
+        resp = web.json_response(
+            {
+                "ok": True,
+                "token": raw_token,
+                "device_id": dev_id,
+                "area_id": record["area_id"],
+                "role": record["role"],
+            },
+            headers={"Cache-Control": "no-store, no-cache, max-age=0"},
+        )
+        resp.set_cookie(
+            "alice_cam_token",
+            raw_token,
+            path="/api/alice_tv_control/",
+            httponly=True,
+            samesite="Lax",
+        )
+        return resp
+
+
+class TvCamerasPairQrView(HomeAssistantView):
+    """Serve a one-time SVG QR code gated by an unguessable short-lived ticket."""
+
+    url = "/api/alice_tv_control/pair_qr.svg"
+    name = "api:alice_tv_control:pair_qr"
+    requires_auth = False
+
+    async def get(self, request: web.Request) -> web.Response:
+        hass: HomeAssistant = request.app["hass"]
+        mgr = _get_manager(hass)
+        if not mgr:
+            return web.Response(status=503, text="disabled")
+        ticket = str(request.query.get("ticket") or "").strip()
+        grant = mgr.pairing.get_qr_grant_by_ticket(ticket)
+        if grant is None:
+            return web.Response(status=404, text="pairing ticket invalid or expired")
+        uri = build_pair_deep_link(
+            mgr.get_ha_lan_url(), grant.exchange_code, grant.area_id
+        )
+        svg = await hass.async_add_executor_job(render_qr_svg, uri)
+        if svg is None:
+            return web.Response(status=503, text="QR encoder unavailable")
+        return web.Response(
+            body=svg,
+            content_type="image/svg+xml",
+            headers={"Cache-Control": "no-store, no-cache, max-age=0"},
+        )
+
+
 def register_camera_views(hass: HomeAssistant) -> None:
     """Register all TV camera HTTP/SSE/WS views once per HA lifetime."""
     hass.http.register_view(TvCamerasPageView())
     hass.http.register_view(TvCamerasAssetView())
     hass.http.register_view(TvCamerasApkView())
     hass.http.register_view(TvCamerasApkQrView())
+    hass.http.register_view(TvCamerasPanelAuthView())
+    hass.http.register_view(TvCamerasPairStartView())
+    hass.http.register_view(TvCamerasPairStatusView())
+    hass.http.register_view(TvCamerasPairExchangeView())
+    hass.http.register_view(TvCamerasPairQrView())
     hass.http.register_view(TvCamerasStateView())
     hass.http.register_view(TvCamerasEventsView())
     hass.http.register_view(TvCamerasWsView())

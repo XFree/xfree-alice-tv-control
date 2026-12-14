@@ -105,10 +105,18 @@ function buildGeneralRows(g) {
       },
     }),
     optionRow({
-      label: "Шаг голосового поворота PTZ",
-      desc: "Длительность импульса при команде «Камеру влево / вправо»",
-      options: [0.4, 0.6, 0.8, 1.0, 1.5].map((s) => ({ value: s, label: `${s} с` })),
-      getValue: () => Number(g.ptz_step_seconds || 0.6),
+      label: "Шаг поворота/зума PTZ",
+      desc: "Длительность короткого шага с пульта, HUD и голосом (меньше = мягче)",
+      options: [
+        [0.15, "0.15 с (очень мягко)"],
+        [0.2, "0.2 с (мягко)"],
+        [0.3, "0.3 с (стандарт)"],
+        [0.4, "0.4 с"],
+        [0.6, "0.6 с"],
+        [0.8, "0.8 с"],
+        [1.0, "1.0 с"],
+      ].map(([value, label]) => ({ value, label })),
+      getValue: () => Number(g.ptz_step_seconds || 0.3),
       setValue: (v) => {
         g.ptz_step_seconds = v;
       },
