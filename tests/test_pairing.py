@@ -162,3 +162,10 @@ def test_qr_one_time_exchange_and_panel_session() -> None:
     assert auth.ok is True
     assert auth.role == "admin"
     assert auth.method == "panel_session"
+
+    views_text = (PKG_DIR / "camera_views.py").read_text(encoding="utf-8")
+    assert "fetchWithAuth" in views_text
+    assert 'querySelector("home-assistant")' in views_text
+    assert 'localStorage.getItem("hassTokens")' in views_text
+    assert "secure=_is_https_request(request)" in views_text
+

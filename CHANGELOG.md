@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.8.1] - 2026-12-14
+
+- **Авторизация панели «Камеры ТВ» в мобильном приложении HA Companion (Android/iOS):** панель `/api/alice_tv_control/panel/auth` теперь поддерживается через `hass.fetchWithAuth(...)` (работает поверх нативной `externalApp`-авторизации Companion App без `localStorage.hassTokens`), добавлена кнопка «Повторить» и флаг `Secure` у cookie `alice_cam_token` за HTTPS reverse proxy.
+
 ## [0.8.0] - 2026-12-14
 
 - **Scoped Device Pairing и безопасность:**

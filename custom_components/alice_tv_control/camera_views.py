@@ -71,6 +71,11 @@ def _extract_token(request: web.Request) -> str | None:
     return None
 
 
+def _is_https_request(request: web.Request) -> bool:
+    proto = str(request.headers.get("X-Forwarded-Proto") or "").strip().lower()
+    return request.scheme == "https" or proto == "https"
+
+
 def _authorize(request: web.Request, mgr: AliceCameraManager) -> AuthResult:
     return mgr.authorize_http_request(
         request.remote,
@@ -82,32 +87,78 @@ def _authorize(request: web.Request, mgr: AliceCameraManager) -> AuthResult:
 _PANEL_AUTH_HTML = """<!doctype html>
 <html lang="ru">
   <head><meta charset="utf-8" /><title>Alice TV Камеры</title></head>
-  <body style="background:#0b1018;color:#e5e7eb;font-family:sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0">
+  <body style="background:#0b1018;color:#e5e7eb;font-family:sans-serif;display:flex;flex-direction:column;gap:14px;align-items:center;justify-content:center;height:100vh;margin:0;padding:20px;text-align:center">
     <div id="msg">Авторизация панели Home Assistant...</div>
+    <button id="retry" style="display:none;padding:10px 18px;border-radius:8px;border:1px solid #38bdf8;background:#0f172a;color:#e5e7eb;cursor:pointer;font-size:14px">Повторить</button>
     <script>
-      (async () => {
+      const msgEl = document.getElementById("msg");
+      const retryBtn = document.getElementById("retry");
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+      function readStoredToken() {
         try {
           const raw = localStorage.getItem("hassTokens");
           const parsed = raw ? JSON.parse(raw) : null;
-          const tok = parsed && parsed.access_token;
-          if (!tok) {
-            document.getElementById("msg").textContent = "Откройте эту страницу внутри авторизованного Home Assistant.";
-            return;
+          return (parsed && parsed.access_token) || "";
+        } catch (_) {
+          return "";
+        }
+      }
+
+      async function findParentHass() {
+        for (let i = 0; i < 20; i++) {
+          try {
+            const ha = window.parent && window.parent.document
+              ? window.parent.document.querySelector("home-assistant")
+              : null;
+            if (ha && ha.hass) return ha.hass;
+          } catch (_) {
+            return null;
           }
-          const resp = await fetch("/api/alice_tv_control/panel/auth", {
-            method: "POST",
-            headers: { "Authorization": "Bearer " + tok },
-            credentials: "same-origin"
-          });
-          if (resp.ok) {
+          await sleep(150);
+        }
+        return null;
+      }
+
+      async function runAuth() {
+        retryBtn.style.display = "none";
+        msgEl.textContent = "Авторизация панели Home Assistant...";
+        try {
+          let resp = null;
+          const hass = await findParentHass();
+          if (hass && typeof hass.fetchWithAuth === "function") {
+            resp = await hass.fetchWithAuth("/api/alice_tv_control/panel/auth", {
+              method: "POST",
+              credentials: "same-origin",
+            });
+          } else {
+            const tok = (hass && hass.auth && hass.auth.data && hass.auth.data.access_token)
+              || readStoredToken();
+            if (!tok) {
+              msgEl.textContent = "Откройте эту страницу внутри авторизованного Home Assistant.";
+              retryBtn.style.display = "inline-block";
+              return;
+            }
+            resp = await fetch("/api/alice_tv_control/panel/auth", {
+              method: "POST",
+              headers: { "Authorization": "Bearer " + tok },
+              credentials: "same-origin",
+            });
+          }
+          if (resp && resp.ok) {
             window.location.reload();
           } else {
-            document.getElementById("msg").textContent = "Ошибка авторизации панели (" + resp.status + ").";
+            msgEl.textContent = "Ошибка авторизации панели (" + (resp ? resp.status : "?") + ").";
+            retryBtn.style.display = "inline-block";
           }
         } catch (err) {
-          document.getElementById("msg").textContent = "Требуется авторизация Home Assistant.";
+          msgEl.textContent = "Требуется авторизация Home Assistant.";
+          retryBtn.style.display = "inline-block";
         }
-      })();
+      }
+
+      retryBtn.addEventListener("click", runAuth);
+      runAuth();
     </script>
   </body>
 </html>
@@ -202,6 +253,7 @@ class TvCamerasPageView(HomeAssistantView):
                 path="/api/alice_tv_control/",
                 httponly=True,
                 samesite="Lax",
+                secure=_is_https_request(request),
             )
         return resp
 
@@ -879,6 +931,7 @@ class TvCamerasPanelAuthView(HomeAssistantView):
             path="/api/alice_tv_control/",
             httponly=True,
             samesite="Lax",
+            secure=_is_https_request(request),
         )
         return resp
 
@@ -986,6 +1039,7 @@ class TvCamerasPairExchangeView(HomeAssistantView):
             path="/api/alice_tv_control/",
             httponly=True,
             samesite="Lax",
+            secure=_is_https_request(request),
         )
         return resp
 
