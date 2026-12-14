@@ -301,6 +301,17 @@ body {
   background: #070b11;
 }
 
+.cam-card video.tile-webrtc-video {
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  z-index: 1;
+  pointer-events: none;
+}
+
+.cam-card video.tile-webrtc-video.ready {
+  opacity: 1;
+}
+
 .cam-card.disabled-cam {
   opacity: 0.48;
   filter: grayscale(0.5);

@@ -4,6 +4,8 @@
 
 export const VIEW_PROFILE_KEY = "alice_cam_view_profile";
 export const VALID_PROFILES = ["auto", "tv", "tablet", "mobile"];
+export const GRID_STREAM_KEY = "alice_cam_grid_stream";
+export const VALID_GRID_STREAMS = ["auto", "webrtc", "mosaic", "snapshots"];
 
 export function getViewProfilePref() {
   try {
@@ -22,6 +24,33 @@ export function setViewProfilePref(pref) {
     window.localStorage.setItem(VIEW_PROFILE_KEY, clean);
   } catch (_) {}
   return clean;
+}
+
+export function getGridStreamPref() {
+  try {
+    const raw = String(window.localStorage.getItem(GRID_STREAM_KEY) || "").trim().toLowerCase();
+    return VALID_GRID_STREAMS.includes(raw) ? raw : "auto";
+  } catch (_) {
+    return "auto";
+  }
+}
+
+export function setGridStreamPref(pref) {
+  const clean = VALID_GRID_STREAMS.includes(String(pref || "").trim().toLowerCase())
+    ? String(pref).trim().toLowerCase()
+    : "auto";
+  try {
+    window.localStorage.setItem(GRID_STREAM_KEY, clean);
+  } catch (_) {}
+  return clean;
+}
+
+export function resolveEffectiveGridMode(serverMode, deviceProfile, streamPref = getGridStreamPref()) {
+  if (streamPref === "webrtc" || streamPref === "mosaic" || streamPref === "snapshots") {
+    return streamPref;
+  }
+  if (deviceProfile === "mobile") return "webrtc";
+  return serverMode === "snapshots" ? "snapshots" : "mosaic";
 }
 
 export function isAndroidTvDevice() {

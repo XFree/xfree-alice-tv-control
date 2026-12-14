@@ -1,4 +1,9 @@
-import { getViewProfilePref, setViewProfilePref } from "../core/view-profile.js";
+import {
+  getGridStreamPref,
+  getViewProfilePref,
+  setGridStreamPref,
+  setViewProfilePref,
+} from "../core/view-profile.js";
 
 const BOOL_OPTIONS = [
   { value: true, label: "Вкл" },
@@ -36,6 +41,21 @@ function buildGeneralRows(g, ctx = {}) {
       getValue: () => getViewProfilePref(),
       setValue: (v) => {
         setViewProfilePref(v);
+        if (typeof ctx.onViewProfileChange === "function") ctx.onViewProfileChange(v);
+      },
+    }),
+    optionRow({
+      label: "Поток сетки (на этом экране)",
+      desc: "Локально для устройства: прямой WebRTC всех камер для телефонов/мощных экранов или 1-поточная Мозаика",
+      options: [
+        { value: "auto", label: "Авто (ТВ → Мозаика, Телефон → WebRTC)" },
+        { value: "webrtc", label: "Прямой WebRTC (все камеры · мощные устр.)" },
+        { value: "mosaic", label: "GPU Мозаика (1 поток · ТВ-приставки)" },
+        { value: "snapshots", label: "Снапшоты (экономичный)" },
+      ],
+      getValue: () => getGridStreamPref(),
+      setValue: (v) => {
+        setGridStreamPref(v);
         if (typeof ctx.onViewProfileChange === "function") ctx.onViewProfileChange(v);
       },
     }),

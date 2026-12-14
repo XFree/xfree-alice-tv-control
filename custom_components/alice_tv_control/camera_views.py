@@ -222,7 +222,7 @@ class TvCamerasPageView(HomeAssistantView):
             "= " + json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/"),
             1,
         )
-        ver_suffix = "v=9"
+        ver_suffix = "v=10"
         if token:
             from urllib.parse import quote
             q_tok = quote(token, safe="")

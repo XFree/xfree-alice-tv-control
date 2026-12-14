@@ -36,7 +36,17 @@ export class AliceCameraGrid extends BaseLightElement {
 
   _ensureTileLayer() {
     if (this._tileLayer) return this._tileLayer;
-    this._tileLayer = new GridTileLayer();
+    this._tileLayer = new GridTileLayer({
+      urlBuilder: this._callbacks.urlBuilder,
+      sendWebRtcOffer: this._callbacks.sendWebRtcOffer,
+      onTileStateChange: (cid, tag) => {
+        const idx = this._orderedCameras.findIndex((c) => c.camera_id === cid);
+        const badges = idx >= 0 && this._cardEls[idx] && this._cardEls[idx].querySelector(".cam-badges");
+        if (badges) this._paintBadges(badges, this._orderedCameras[idx], tag);
+        this._syncWantedSnapshots();
+        this._callbacks.onTileWebRtcChange?.(this._tileLayer.getLiveCount());
+      },
+    });
     return this._tileLayer;
   }
 
@@ -85,8 +95,7 @@ export class AliceCameraGrid extends BaseLightElement {
       return;
     }
     const pageList = this._orderedCameras.length ? this._orderedCameras : this._cameras;
-    const effMode = this._effectiveMode();
-    if (effMode === "mosaic") {
+    if (this._gridMode === "mosaic") {
       const playing = Boolean(this._mosaicLayer && this._mosaicLayer.isPlaying);
       this._callbacks.onSnapshotCamerasChange(playing ? [] : pageList.map((c) => c.camera_id).sort());
       return;
@@ -140,15 +149,8 @@ export class AliceCameraGrid extends BaseLightElement {
     return "CONNECTING";
   }
 
-  _effectiveMode() {
-    return this._gridMode === "mosaic" && this._deviceProfile === "mobile" ? "snapshots" : this._gridMode;
-  }
-
   _paintBadges(badgesEl, cam, streamTag = "SNAPSHOT") {
-    buildCameraBadges(badgesEl, cam, {
-      streamTag,
-      gridMode: this._effectiveMode(),
-    });
+    buildCameraBadges(badgesEl, cam, { streamTag, gridMode: this._gridMode });
   }
 
   _syncCardClasses(card, cam, idx) {
@@ -318,7 +320,7 @@ export class AliceCameraGrid extends BaseLightElement {
       return;
     }
 
-    if (this._effectiveMode() === "mosaic") {
+    if (this._gridMode === "mosaic") {
       this._renderMosaic();
       return;
     }
@@ -340,7 +342,7 @@ export class AliceCameraGrid extends BaseLightElement {
     const pCount = this._orderedCameras.length;
     if (this._focusedIndex >= pCount) this._focusedIndex = Math.max(0, pCount - 1);
 
-    const sig = `snap:${this._gridLayout}:p${sliced.page}:${this._orderedCameras.map((c) => c.camera_id).join(",")}`;
+    const sig = `${this._gridMode}:${this._gridLayout}:p${sliced.page}:${this._orderedCameras.map((c) => c.camera_id).join(",")}`;
 
     if (sig === this._renderedSig && this._cardEls.length === pCount) {
       this._syncWantedSnapshots();
@@ -348,7 +350,7 @@ export class AliceCameraGrid extends BaseLightElement {
         const card = this._cardEls[idx];
         this._syncCardClasses(card, cam, idx);
         const badges = card && card.querySelector(".cam-badges");
-        if (badges) this._paintBadges(badges, cam, "SNAPSHOT");
+        if (badges) this._paintBadges(badges, cam, tileLayer.getTileStreamTag(cam.camera_id));
       });
       return;
     }
@@ -356,18 +358,17 @@ export class AliceCameraGrid extends BaseLightElement {
     tileLayer.teardown();
     this._resetGridDom(sig);
 
+    const initTag = this._gridMode === "webrtc" ? "CONNECTING" : "SNAPSHOT";
     const tileEntries = [];
     this._orderedCameras.forEach((cam, idx) => {
-      const { card, canvasEl } = this._buildCardElement(cam, idx, {
-        mosaic: false,
-        streamTag: "SNAPSHOT",
-      });
-      tileEntries.push({ cam, canvasEl });
+      const { card, canvasEl } = this._buildCardElement(cam, idx, { mosaic: false, streamTag: initTag });
+      tileEntries.push({ cam, card, canvasEl });
       this._cardEls.push(card);
       this.appendChild(card);
     });
 
-    tileLayer.reset(tileEntries);
+    tileLayer.reset(tileEntries, { mode: this._gridMode });
+    this._callbacks.onTileWebRtcChange?.(tileLayer.getLiveCount());
     this._syncWantedSnapshots();
   }
 

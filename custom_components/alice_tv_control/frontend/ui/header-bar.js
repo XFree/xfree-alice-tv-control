@@ -6,7 +6,15 @@ import { button, el } from "./primitives.js";
 export function formatGridModeBadge({
   mode,
   mosaicStatus = null,
+  webrtcLiveCount = 0,
+  cameraCount = 0,
 }) {
+  if (mode === "webrtc") {
+    if (webrtcLiveCount > 0) {
+      return `WebRTC · ${webrtcLiveCount}/${cameraCount || webrtcLiveCount} LIVE`;
+    }
+    return "WebRTC · Подключение…";
+  }
   if (mode === "mosaic") {
     if (mosaicStatus && mosaicStatus.isPlaying) {
       const backend = mosaicStatus.hwAccel && mosaicStatus.hwAccel.backend;

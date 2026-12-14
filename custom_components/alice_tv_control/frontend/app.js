@@ -6,7 +6,7 @@ import {
   resolveDeviceSessionId,
   stripTokenFromUrl,
 } from "./core/api.js";
-import { applyDeviceProfile } from "./core/view-profile.js";
+import { applyDeviceProfile, resolveEffectiveGridMode } from "./core/view-profile.js";
 import { BaseLightElement, defineElement } from "./core/wc.js";
 import { el } from "./ui/primitives.js";
 import { createHeaderBar, formatGridModeBadge } from "./ui/header-bar.js";
@@ -71,6 +71,7 @@ export class AliceCameraApp extends BaseLightElement {
     this._totalPages = 1;
     this._gridModeOverride = this._boot.gridModeOverride ? normalizeGridMode(this._boot.gridModeOverride) : null;
     this._mosaicStatus = null;
+    this._webrtcLiveCount = 0;
     this._ptzStepSeconds = Number(s0.ptz_step_seconds) || 0.3;
     this._focusZone = "grid";
     this._deepLinkUrl = s0.deep_link || "alicecam://open";
@@ -139,10 +140,8 @@ export class AliceCameraApp extends BaseLightElement {
         this._totalPages = Math.max(1, Number(totalPages) || 1);
         this._header.setPagination({ page: this._page, totalPages: this._totalPages });
       },
-      onMosaicStatus: (st) => {
-        this._mosaicStatus = st;
-        this._updateModeLabel();
-      },
+      onMosaicStatus: (st) => { this._mosaicStatus = st; this._updateModeLabel(); },
+      onTileWebRtcChange: (liveCount) => { this._webrtcLiveCount = liveCount; this._updateModeLabel(); },
       onExitApp: () => this._exitApp(),
     });
 
@@ -282,8 +281,7 @@ export class AliceCameraApp extends BaseLightElement {
   }
 
   _effectiveGridMode() {
-    const base = this._gridModeOverride || this._gridMode;
-    return base === "mosaic" && this._deviceProfile === "mobile" ? "snapshots" : base;
+    return resolveEffectiveGridMode(this._gridModeOverride || this._gridMode, this._deviceProfile);
   }
 
   _stepPage(delta) {
@@ -301,10 +299,7 @@ export class AliceCameraApp extends BaseLightElement {
   }
 
   _updateModeLabel() {
-    this._header.modeLabel.textContent = formatGridModeBadge({
-      mode: this._effectiveGridMode(),
-      mosaicStatus: this._mosaicStatus,
-    });
+    this._header.modeLabel.textContent = formatGridModeBadge({ mode: this._effectiveGridMode(), mosaicStatus: this._mosaicStatus, webrtcLiveCount: this._webrtcLiveCount, cameraCount: this._cameras.length });
   }
 
   _openSettings() {
