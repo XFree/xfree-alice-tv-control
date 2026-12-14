@@ -6,6 +6,7 @@ import {
   resolveDeviceSessionId,
   stripTokenFromUrl,
 } from "./core/api.js";
+import { applyDeviceProfile } from "./core/view-profile.js";
 import { BaseLightElement, defineElement } from "./core/wc.js";
 import { el } from "./ui/primitives.js";
 import { createHeaderBar, formatGridModeBadge } from "./ui/header-bar.js";
@@ -68,9 +69,7 @@ export class AliceCameraApp extends BaseLightElement {
     this._gridLayout = normalizeGridLayout(s0.grid_layout || "auto");
     this._page = 1;
     this._totalPages = 1;
-    this._gridModeOverride = this._boot.gridModeOverride
-      ? normalizeGridMode(this._boot.gridModeOverride)
-      : null;
+    this._gridModeOverride = this._boot.gridModeOverride ? normalizeGridMode(this._boot.gridModeOverride) : null;
     this._mosaicStatus = null;
     this._ptzStepSeconds = Number(s0.ptz_step_seconds) || 0.3;
     this._focusZone = "grid";
@@ -84,6 +83,7 @@ export class AliceCameraApp extends BaseLightElement {
     super.connectedCallback();
     stripTokenFromUrl();
     document.documentElement.dataset.surface = this._isPanel ? "panel" : "tv";
+    this._deviceProfile = applyDeviceProfile();
     this._ensureDom();
     this._bindGlobalEvents();
     this.applyServerPayload(this._boot.state);
@@ -169,6 +169,7 @@ export class AliceCameraApp extends BaseLightElement {
       getArea: () => this._area,
       isNative: () => this._isNative,
       onOpenInstall: () => this._installPrompt.open(),
+      onViewProfileChange: () => { this._deviceProfile = applyDeviceProfile(); this._syncViews(); },
       onClosed: () => this._syncViews(),
       onToast: (msg) => this.showToast(msg),
     });
@@ -250,6 +251,9 @@ export class AliceCameraApp extends BaseLightElement {
         this._syncViews();
       }
     });
+    const onVp = () => { const p = applyDeviceProfile(); if (p !== this._deviceProfile) { this._deviceProfile = p; this._syncViews(); } };
+    this.listen(window, "resize", onVp);
+    this.listen(window, "orientationchange", onVp);
   }
 
   _tickClock() {
@@ -278,7 +282,8 @@ export class AliceCameraApp extends BaseLightElement {
   }
 
   _effectiveGridMode() {
-    return this._gridModeOverride || this._gridMode;
+    const base = this._gridModeOverride || this._gridMode;
+    return base === "mosaic" && this._deviceProfile === "mobile" ? "snapshots" : base;
   }
 
   _stepPage(delta) {
@@ -364,6 +369,7 @@ export class AliceCameraApp extends BaseLightElement {
       gridLayout: this._gridLayout,
       page: this._page,
       frigateError: this._frigateError,
+      deviceProfile: this._deviceProfile,
       paused,
     });
 

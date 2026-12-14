@@ -79,7 +79,7 @@ export class AliceInstallPrompt extends BaseLightElement {
     this.appendChild(
       el("div", { class: "install-card" }, [
         el("div", { class: "install-badge" }, "Android TV / Приставка"),
-        el("h1", {}, "Установить приложение «BlueHome Камеры»?"),
+        el("h1", {}, "Установить приложение «Alice TV Камеры»?"),
         el(
           "p",
           {},

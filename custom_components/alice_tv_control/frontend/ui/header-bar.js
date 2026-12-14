@@ -82,7 +82,7 @@ export function createHeaderBar({
   const root = el("header", { class: "top-bar" }, [
     el("div", { class: "brand" }, [
       sseDot,
-      el("span", { class: "brand-title" }, "BlueHome Камеры"),
+      el("span", { class: "brand-title" }, "Alice TV Камеры"),
       areaLabel,
       modeLabel,
     ]),

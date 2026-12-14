@@ -13,6 +13,7 @@ export class AliceCameraGrid extends BaseLightElement {
     this._canvasMap = new Map();
     this._gridMode = "mosaic";
     this._gridLayout = "auto";
+    this._deviceProfile = "tv";
     this._page = 1;
     this._totalPages = 1;
     this._frigateError = "";
@@ -84,7 +85,8 @@ export class AliceCameraGrid extends BaseLightElement {
       return;
     }
     const pageList = this._orderedCameras.length ? this._orderedCameras : this._cameras;
-    if (this._gridMode === "mosaic") {
+    const effMode = this._effectiveMode();
+    if (effMode === "mosaic") {
       const playing = Boolean(this._mosaicLayer && this._mosaicLayer.isPlaying);
       this._callbacks.onSnapshotCamerasChange(playing ? [] : pageList.map((c) => c.camera_id).sort());
       return;
@@ -98,12 +100,13 @@ export class AliceCameraGrid extends BaseLightElement {
     this._updateFocusClass();
   }
 
-  setState({ cameras, gridMode, gridLayout, page, frigateError, paused }) {
+  setState({ cameras, gridMode, gridLayout, page, frigateError, deviceProfile, paused }) {
     this._cameras = Array.isArray(cameras) ? cameras : [];
     this._gridMode = gridMode || "mosaic";
     this._gridLayout = gridLayout || "auto";
     this._page = Math.max(1, Number(page) || 1);
     this._frigateError = frigateError ? String(frigateError) : "";
+    if (deviceProfile) this._deviceProfile = deviceProfile;
     this._paused = Boolean(paused);
 
     if (this._tileLayer) this._tileLayer.setPaused(this._paused);
@@ -137,10 +140,14 @@ export class AliceCameraGrid extends BaseLightElement {
     return "CONNECTING";
   }
 
+  _effectiveMode() {
+    return this._gridMode === "mosaic" && this._deviceProfile === "mobile" ? "snapshots" : this._gridMode;
+  }
+
   _paintBadges(badgesEl, cam, streamTag = "SNAPSHOT") {
     buildCameraBadges(badgesEl, cam, {
       streamTag,
-      gridMode: this._gridMode,
+      gridMode: this._effectiveMode(),
     });
   }
 
@@ -272,7 +279,7 @@ export class AliceCameraGrid extends BaseLightElement {
 
     const stage = el("div", {
       class: "mosaic-stage",
-      style: { aspectRatio: `${canvasW} / ${canvasH}`, maxWidth: `calc((100vh - 88px) * ${canvasW} / ${canvasH})` },
+      style: { aspectRatio: `${canvasW} / ${canvasH}`, maxWidth: `calc((100vh - var(--topbar-h, 76px)) * ${canvasW} / ${canvasH})` },
     });
     stage.appendChild(layer.videoEl);
 
@@ -311,7 +318,7 @@ export class AliceCameraGrid extends BaseLightElement {
       return;
     }
 
-    if (this._gridMode === "mosaic") {
+    if (this._effectiveMode() === "mosaic") {
       this._renderMosaic();
       return;
     }

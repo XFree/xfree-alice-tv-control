@@ -88,7 +88,7 @@ export class AliceCameraSettings extends BaseLightElement {
       el("div", { class: "settings-shell" }, [
         el("div", { class: "settings-header" }, [
           el("div", {}, [
-            el("h2", {}, "Настройки BlueHome Камеры"),
+            el("h2", {}, "Настройки Alice TV Камеры"),
             el(
               "div",
               { class: "settings-subtitle" },
@@ -211,6 +211,7 @@ export class AliceCameraSettings extends BaseLightElement {
     const isNative = Boolean(this._callbacks.isNative && this._callbacks.isNative());
     this._rowsModel = buildSettingsRows(this._tab, this._data, {
       isNative,
+      onViewProfileChange: (v) => this._callbacks.onViewProfileChange?.(v),
       onSyncIntents: async () => {
         this._callbacks.onToast("Синхронизация фраз Алисы…");
         const ok = await this._callbacks.syncIntents();

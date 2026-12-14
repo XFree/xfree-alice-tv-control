@@ -21,6 +21,7 @@
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
+  --topbar-h: 78px;
 }
 
 alice-camera-app,
@@ -207,6 +208,7 @@ body {
 
 .cam-card.mosaic-card {
   position: absolute;
+  min-height: 0;
   background: transparent;
   box-shadow: none;
   overflow: hidden;
@@ -1135,7 +1137,7 @@ body {
     font-size: 13px;
   }
 
-  .grid-view {
+  .grid-view:not(.mosaic-mode) {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     grid-template-rows: none !important;
     grid-auto-rows: auto;
@@ -1144,7 +1146,7 @@ body {
     gap: 10px;
   }
 
-  .cam-card {
+  .cam-card:not(.mosaic-card) {
     aspect-ratio: 16 / 9;
     min-height: 140px;
   }
@@ -1206,11 +1208,11 @@ body {
     display: none;
   }
 
-  .grid-view {
+  .grid-view:not(.mosaic-mode) {
     grid-template-columns: 1fr !important;
   }
 
-  .cam-card {
+  .cam-card:not(.mosaic-card) {
     min-height: 185px;
   }
 
@@ -1261,4 +1263,197 @@ body {
     height: 44px;
     font-size: 20px;
   }
+}
+
+html[data-device="tablet"] {
+  --topbar-h: 54px;
+}
+
+html[data-device="tablet"] .top-bar,
+html[data-device="tablet"][data-surface="panel"] .top-bar {
+  height: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  flex-wrap: nowrap;
+}
+
+html[data-device="tablet"] .brand {
+  gap: 8px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+html[data-device="tablet"] .top-actions {
+  flex-wrap: nowrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+html[data-device="tablet"] .brand-title {
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+html[data-device="tablet"] .area-pill,
+html[data-device="tablet"] .mode-pill {
+  font-size: 12px;
+  padding: 2px 8px;
+}
+
+html[data-device="tablet"] .pill-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+
+html[data-device="tablet"] .clock {
+  font-size: 14px;
+  min-width: 44px;
+}
+
+html[data-device="tablet"] .grid-view.mosaic-mode {
+  padding: 5px 10px;
+}
+
+html[data-device="tablet"] .cam-card.mosaic-card .cam-overlay {
+  padding: 4px 7px;
+  gap: 4px;
+}
+
+html[data-device="tablet"] .cam-card.mosaic-card .cam-title {
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+html[data-device="tablet"] .cam-card.mosaic-card .cam-badges {
+  gap: 4px;
+}
+
+html[data-device="tablet"] .cam-card.mosaic-card .badge-live {
+  font-size: 0;
+  padding: 3px;
+  gap: 0;
+  border-radius: 999px;
+}
+
+html[data-device="tablet"] .cam-card.mosaic-card .badge-ptz,
+html[data-device="tablet"] .cam-card.mosaic-card .badge-connecting,
+html[data-device="tablet"] .cam-card.mosaic-card .badge-off {
+  font-size: 10px;
+  padding: 1px 5px;
+}
+
+html[data-device="tablet"] .cam-card.mosaic-card.focused {
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.8);
+}
+
+@media (max-height: 540px) {
+  html[data-device="tablet"] {
+    --topbar-h: 44px;
+  }
+
+  html[data-device="tablet"] .top-bar,
+  html[data-device="tablet"][data-surface="panel"] .top-bar {
+    height: 38px;
+    min-height: 38px;
+    padding: 0 10px;
+  }
+
+  html[data-device="tablet"] .clock,
+  html[data-device="tablet"] .area-pill {
+    display: none;
+  }
+
+  html[data-device="tablet"] .brand-title {
+    font-size: 13px;
+  }
+
+  html[data-device="tablet"] .mode-pill {
+    font-size: 11px;
+    padding: 2px 7px;
+    white-space: nowrap;
+  }
+
+  html[data-device="tablet"] .pill-btn {
+    padding: 3px 8px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  html[data-device="tablet"] .cam-card.mosaic-card .cam-overlay {
+    padding: 3px 6px;
+  }
+
+  html[data-device="tablet"] .cam-card.mosaic-card .cam-title {
+    font-size: 10.5px;
+  }
+
+  html[data-device="tablet"] .cam-card.mosaic-card .badge-ptz {
+    font-size: 9px;
+    padding: 1px 4px;
+  }
+}
+
+html[data-device="mobile"] {
+  --topbar-h: 82px;
+}
+
+html[data-device="mobile"] .top-bar,
+html[data-device="mobile"][data-surface="panel"] .top-bar {
+  height: auto;
+  min-height: 44px;
+  padding: 6px 10px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+html[data-device="mobile"] .brand {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+html[data-device="mobile"] .brand-title {
+  font-size: 15px;
+}
+
+html[data-device="mobile"] .top-actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+html[data-device="mobile"] .area-pill,
+html[data-device="mobile"] .mode-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+
+html[data-device="mobile"] .pill-btn {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+html[data-device="mobile"] .clock {
+  display: none;
+}
+
+html[data-device="mobile"] .grid-view:not(.mosaic-mode) {
+  grid-template-columns: 1fr !important;
+  grid-template-rows: none !important;
+  grid-auto-rows: minmax(190px, auto);
+  overflow-y: auto;
+  align-content: start;
+  padding: 10px 12px;
+  gap: 10px;
+}
+
+html[data-device="mobile"] .cam-card:not(.mosaic-card) {
+  aspect-ratio: 16 / 9;
+  min-height: 190px;
+}
+
+html[data-device="mobile"] .cam-overlay {
+  padding: 8px 10px;
+}
+
+html[data-device="mobile"] .cam-title {
+  font-size: 14px;
 }

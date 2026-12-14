@@ -1,3 +1,5 @@
+import { getViewProfilePref, setViewProfilePref } from "../core/view-profile.js";
+
 const BOOL_OPTIONS = [
   { value: true, label: "Вкл" },
   { value: false, label: "Выкл" },
@@ -18,10 +20,25 @@ function optionRow({ label, desc, options, getValue, setValue }) {
   };
 }
 
-function buildGeneralRows(g) {
+function buildGeneralRows(g, ctx = {}) {
   const mode = g.grid_mode === "snapshots" ? "snapshots" : "mosaic";
   const rows = [
     { type: "group", label: "Отображение сетки и потока" },
+    optionRow({
+      label: "Вид интерфейса (на этом экране)",
+      desc: "Хранится локально: ТВ — крупный пульт, Планшет — компактные подписи, Телефон — вертикальный список",
+      options: [
+        { value: "auto", label: "Авто (по экрану)" },
+        { value: "tv", label: "ТВ (крупный пульт)" },
+        { value: "tablet", label: "Планшет / Горизонт. телефон" },
+        { value: "mobile", label: "Телефон (вертикальный список)" },
+      ],
+      getValue: () => getViewProfilePref(),
+      setValue: (v) => {
+        setViewProfilePref(v);
+        if (typeof ctx.onViewProfileChange === "function") ctx.onViewProfileChange(v);
+      },
+    }),
     optionRow({
       label: "Режим сетки камер",
       desc: "Мозаика склеивает камеры на NVR в 1 поток; Снапшоты используются без прокси мозаики",
@@ -275,7 +292,7 @@ function buildHelpRows(data) {
 
 export function buildSettingsRows(tab, data, ctx) {
   if (!data) return [];
-  if (tab === "general") return buildGeneralRows(data.general);
+  if (tab === "general") return buildGeneralRows(data.general, ctx);
   if (tab === "cameras") return buildCameraRows(data);
   if (tab === "app") return buildAppRows(data, ctx);
   if (tab === "help") return buildHelpRows(data);

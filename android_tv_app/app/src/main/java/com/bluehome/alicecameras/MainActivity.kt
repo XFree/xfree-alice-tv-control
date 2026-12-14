@@ -3,8 +3,12 @@ package com.bluehome.alicecameras
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.UiModeManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.net.nsd.NsdManager
@@ -34,6 +38,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -70,9 +75,22 @@ class MainActivity : Activity() {
     private var pairPollRunnable: Runnable? = null
     private var activePairingId = 0
 
+    private fun isTelevisionDevice(): Boolean {
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) {
+            return true
+        }
+        val uiMode = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        return uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = if (isTelevisionDevice()) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val root = FrameLayout(this).apply {
@@ -464,9 +482,10 @@ class MainActivity : Activity() {
         wrap.addView(codeView)
         wrap.addView(hintView)
 
+        val scroll = ScrollView(this).apply { addView(wrap) }
         val dlg = AlertDialog.Builder(this)
             .setTitle("Привязка экрана ($haUrl)")
-            .setView(wrap)
+            .setView(scroll)
             .setNegativeButton("Отмена") { _, _ -> stopPairingPoll() }
             .create()
         dlg.setOnDismissListener { stopPairingPoll() }
@@ -636,9 +655,10 @@ class MainActivity : Activity() {
             discoveredBox.addView(btn)
         }
 
+        val scroll = ScrollView(this).apply { addView(wrap) }
         val dlg = AlertDialog.Builder(this)
             .setTitle("Настройки Alice TV Камеры")
-            .setView(wrap)
+            .setView(scroll)
             .setPositiveButton("Сохранить") { _, _ ->
                 val haUrlVal = normalizeHaUrl(haInput.text.toString())
                 prefs().edit()
@@ -727,6 +747,9 @@ class MainActivity : Activity() {
     inner class TvBridge {
         @JavascriptInterface
         fun isNativeApp(): Boolean = true
+
+        @JavascriptInterface
+        fun isTelevision(): Boolean = isTelevisionDevice()
 
         @JavascriptInterface
         fun closeApp() {
