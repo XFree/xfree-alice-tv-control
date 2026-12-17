@@ -6,7 +6,7 @@ export function startWebRtcSlot({ streamName, videoEl, urlBuilder, sendOffer, pr
     videoEl,
     urlBuilder,
     sendOffer,
-    timeoutMs: profile === "main" ? 5500 : 4500,
+    timeoutMs: profile === "main" ? 8000 : 7000,
     isStale,
     onReady,
     onFallback,

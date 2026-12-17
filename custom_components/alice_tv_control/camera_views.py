@@ -76,6 +76,11 @@ def _is_https_request(request: web.Request) -> bool:
     return request.scheme == "https" or proto == "https"
 
 
+def _is_external_request(request: web.Request) -> bool:
+    """Return True when the request arrived via reverse proxy or a non-LAN IP."""
+    return has_proxy_headers(request.headers) or not is_private_lan_ip(request.remote)
+
+
 def _authorize(request: web.Request, mgr: AliceCameraManager) -> AuthResult:
     return mgr.authorize_http_request(
         request.remote,
@@ -206,6 +211,7 @@ class TvCamerasPageView(HomeAssistantView):
 
         state_payload = mgr.build_state_payload(area, session_id=raw_session or None)
         state_payload["apk_direct_url"] = mgr.apk_url or DEFAULT_CAMERAS_APK_URL
+        is_external = _is_external_request(request)
         bootstrap = {
             "area": area,
             "sessionId": raw_session,
@@ -213,6 +219,8 @@ class TvCamerasPageView(HomeAssistantView):
             "initialMode": initial_mode,
             "gridModeOverride": grid_mode_override,
             "isPanel": is_panel,
+            "isExternal": is_external,
+            "transports": mgr.get_transport_plan(is_external=is_external),
             "token": token,
             "role": auth.role,
             "state": state_payload,
@@ -222,7 +230,7 @@ class TvCamerasPageView(HomeAssistantView):
             "= " + json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/"),
             1,
         )
-        ver_suffix = "v=10"
+        ver_suffix = "v=12"
         if token:
             from urllib.parse import quote
             q_tok = quote(token, safe="")
@@ -550,7 +558,10 @@ class TvCamerasWebRtcView(HomeAssistantView):
         ctype = request.headers.get("Content-Type", "application/sdp")
         try:
             status, resp_ctype, resp_body = await mgr.async_proxy_webrtc_offer(
-                stream, raw_body, content_type=ctype
+                stream,
+                raw_body,
+                content_type=ctype,
+                is_external=_is_external_request(request),
             )
             return web.Response(
                 status=status,
@@ -595,10 +606,11 @@ class TvCamerasMp4StreamView(HomeAssistantView):
                     headers={
                         "Content-Type": resp.headers.get("Content-Type", "video/mp4"),
                         "Cache-Control": "no-store",
+                        "X-Accel-Buffering": "no",
                     },
                 )
                 await out.prepare(request)
-                async for chunk in resp.content.iter_chunked(32768):
+                async for chunk in resp.content.iter_chunked(8192):
                     if chunk:
                         await out.write(chunk)
                 return out
@@ -650,7 +662,9 @@ class TvCamerasSettingsView(HomeAssistantView):
             return web.Response(status=403, text="Forbidden")
 
         area = (request.query.get("area") or mgr.default_area_id()).strip()
-        payload = await mgr.async_get_settings_payload(area)
+        payload = await mgr.async_get_settings_payload(
+            area, is_external=_is_external_request(request)
+        )
         return web.json_response(payload)
 
     async def post(self, request: web.Request) -> web.Response:
@@ -843,7 +857,10 @@ class TvCamerasWsView(HomeAssistantView):
                         continue
                     try:
                         status, _ct, raw_ans = await mgr.async_proxy_webrtc_offer(
-                            stream, sdp.encode("utf-8"), content_type="application/sdp"
+                            stream,
+                            sdp.encode("utf-8"),
+                            content_type="application/sdp",
+                            is_external=_is_external_request(request),
                         )
                         ans_text = raw_ans.decode("utf-8", errors="replace")
                         if status in (200, 201):
@@ -862,7 +879,9 @@ class TvCamerasWsView(HomeAssistantView):
                         await _send_reply(req_id, ok=False, error=str(err))
                 elif mtype == "get_settings":
                     q_area = str(data.get("area_id") or aid).strip() or aid
-                    payload = await mgr.async_get_settings_payload(q_area)
+                    payload = await mgr.async_get_settings_payload(
+                        q_area, is_external=_is_external_request(request)
+                    )
                     await _send_reply(req_id, ok=True, data=payload)
                 elif mtype == "save_settings":
                     if not role_allows(auth.role, DEVICE_ROLE_PTZ):

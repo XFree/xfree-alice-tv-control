@@ -19,11 +19,18 @@ const PTZ_MOVE_MAP = {
   ArrowDown: "down",
 };
 
+const FOCUS_TOGGLE_KEYS = new Set(["FocusToggle", "MediaPlayPause", "ColorF2Yellow"]);
+const FOCUS_HOLD_MS = 550;
+
 export function clearPtzInputTimers(host) {
   clearTimeout(host._ptzHoldTimer);
   clearTimeout(host._ptzSafetyTimer);
   clearTimeout(host._ptzHighlightTimer);
-  host._ptzHoldTimer = host._ptzSafetyTimer = host._ptzHighlightTimer = null;
+  clearTimeout(host._focusToggleHoldTimer);
+  host._ptzHoldTimer = host._ptzSafetyTimer = host._ptzHighlightTimer = host._focusToggleHoldTimer = null;
+  host._focusToggleHeldKey = null;
+  host._focusToggleLongFired = false;
+  if (host._focusToggleBtn) host._focusToggleBtn.classList.remove("active");
 }
 
 export function startPtzInput(host, key, action, dir) {
@@ -34,9 +41,11 @@ export function startPtzInput(host, key, action, dir) {
   host._ptzQuality.onMotionStart();
   host._clearPtzHighlights();
   if (action === "ptz_move" && host._ptzArrows[dir]) host._ptzArrows[dir].classList.add("active");
-  else if (action === "ptz_zoom" && host._zoomButtons[dir]) host._zoomButtons[dir].classList.add("active");
+  else if ((action === "ptz_zoom" || action === "ptz_focus") && host._zoomButtons[dir]) {
+    host._zoomButtons[dir].classList.add("active");
+  }
   host._post(action, { argument: dir, timed: true });
-  const holdDelay = Math.max(180, Math.round(host._ptzStepSeconds * 1000) - 80);
+  const holdDelay = Math.max(320, Math.round(host._ptzStepSeconds * 1000) + 60);
   host._ptzHoldTimer = host.addTimer(
     setTimeout(() => {
       host._ptzHoldTimer = null;
@@ -70,6 +79,27 @@ export function endPtzInput(host, key = null, forceStop = false) {
   );
 }
 
+export function togglePtzFocusMode(host) {
+  const cam = host._cam;
+  if (!host._ptzMode || !cam || !cam.ptz || !cam.ptz.has_focus) return;
+  if (host._heldPtzKey) endPtzInput(host, null, true);
+  host._ptzFocusMode = !host._ptzFocusMode;
+  host.render();
+  if (host._callbacks.onToast) {
+    host._callbacks.onToast(host._ptzFocusMode ? "Ручной фокус: CH+ / CH-" : "Зум: CH+ / CH-", 1800);
+  }
+}
+
+export function triggerPtzAutofocus(host) {
+  const cam = host._cam;
+  if (!host._ptzMode || !cam || !cam.ptz || !cam.ptz.has_focus) return;
+  if (host._heldPtzKey) endPtzInput(host, null, true);
+  host._ptzFocusMode = false;
+  host.render();
+  host._post("ptz_focus", { camera_id: cam.camera_id, argument: "auto" });
+  if (host._callbacks.onToast) host._callbacks.onToast("Автофокус (AF)", 1800);
+}
+
 /**
  * Keyboard / D-pad input handler for AliceCameraFullscreen.
  */
@@ -77,6 +107,18 @@ export function handleFullscreenKey(host, k, action = "down", isRepeat = false) 
   if (!host._active) return false;
   if (action === "up") {
     if (host._ptzMode && PTZ_RELEASE_KEYS.has(k)) endPtzInput(host, k);
+    if (host._ptzMode && FOCUS_TOGGLE_KEYS.has(k)) {
+      if (host._focusToggleHeldKey === k) {
+        clearTimeout(host._focusToggleHoldTimer);
+        host._focusToggleHoldTimer = null;
+        host._focusToggleHeldKey = null;
+        if (host._focusToggleBtn) host._focusToggleBtn.classList.remove("active");
+        if (!host._focusToggleLongFired && host._cam && host._cam.ptz && host._cam.ptz.has_focus) {
+          togglePtzFocusMode(host);
+        }
+        host._focusToggleLongFired = false;
+      }
+    }
     return true;
   }
 
@@ -105,12 +147,31 @@ export function handleFullscreenKey(host, k, action = "down", isRepeat = false) 
       if (!isRepeat && host._heldPtzKey !== k) startPtzInput(host, k, "ptz_move", PTZ_MOVE_MAP[k]);
       return true;
     }
+    if (FOCUS_TOGGLE_KEYS.has(k)) {
+      if (!isRepeat && cam.ptz.has_focus && host._focusToggleHeldKey !== k) {
+        clearTimeout(host._focusToggleHoldTimer);
+        host._focusToggleHeldKey = k;
+        host._focusToggleLongFired = false;
+        if (host._focusToggleBtn) host._focusToggleBtn.classList.add("active");
+        host._focusToggleHoldTimer = host.addTimer(
+          setTimeout(() => {
+            host._focusToggleHoldTimer = null;
+            host._focusToggleLongFired = true;
+            if (host._focusToggleBtn) host._focusToggleBtn.classList.remove("active");
+            triggerPtzAutofocus(host);
+          }, FOCUS_HOLD_MS)
+        );
+      }
+      return true;
+    }
     if (k === "ChannelUp" || k === "+" || k === "=") {
-      if (!isRepeat && host._heldPtzKey !== k) startPtzInput(host, k, "ptz_zoom", "in");
+      const act = host._ptzFocusMode && cam.ptz.has_focus ? "ptz_focus" : "ptz_zoom";
+      if (!isRepeat && host._heldPtzKey !== k) startPtzInput(host, k, act, "in");
       return true;
     }
     if (k === "ChannelDown" || k === "-") {
-      if (!isRepeat && host._heldPtzKey !== k) startPtzInput(host, k, "ptz_zoom", "out");
+      const act = host._ptzFocusMode && cam.ptz.has_focus ? "ptz_focus" : "ptz_zoom";
+      if (!isRepeat && host._heldPtzKey !== k) startPtzInput(host, k, act, "out");
       return true;
     }
     if (k >= "1" && k <= "9") {

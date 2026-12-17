@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 import time
 from typing import Any
+import yaml
 
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
@@ -18,6 +19,13 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.network import NoURLAvailableError, get_url
 
 from .adapters import TargetTV
+from .camera_ptz_zoom import (
+    ZOOM_ACTIVE_THRESHOLD,
+    PtzZoomTracker,
+    compute_hi3510_speed,
+    compute_scaled_step_seconds,
+    compute_scaled_velocity,
+)
 from .cameras import (
     CAMERA_ID_RE,
     CameraActivitySignal,
@@ -28,11 +36,14 @@ from .cameras import (
     RoomViewerState,
     build_camera_intent_scenarios,
     build_deep_link,
+    build_transport_plan,
     derive_frigate_companion_urls,
     detect_local_lan_ip,
     encode_snapshot_frame,
+    format_camera_help_reply,
     format_camera_presets_reply,
     format_camera_voice_reply,
+    has_external_webrtc_candidates,
     merge_settings_into_options,
     normalize_grid_layout,
     normalize_grid_mode,
@@ -44,6 +55,7 @@ from .const import (
     CAM_ACT_CAST_TO_TV,
     CAM_ACT_CLOSE,
     CAM_ACT_FOCUS_CAMERA,
+    CAM_ACT_HELP,
     CAM_ACT_NEXT,
     CAM_ACT_PREV,
     CAM_ACT_PTZ_HOLD_TOGGLE,
@@ -55,6 +67,7 @@ from .const import (
     CAM_ACT_PTZ_TRACK_OFF,
     CAM_ACT_PTZ_TRACK_ON,
     CAM_ACT_PTZ_ZOOM,
+    CAM_ACT_PTZ_FOCUS,
     CAM_ACT_QUALITY,
     CAM_ACT_REFRESH,
     CAM_ACT_SELECT_CAMERA,
@@ -80,6 +93,7 @@ from .const import (
     CONF_CAMERAS_PAIRED_DEVICES,
     CONF_CAMERAS_PTZ_CONFIG,
     CONF_CAMERAS_PTZ_STEP_SECONDS,
+    CONF_CAMERAS_PTZ_ZOOM_SCALING,
     CONF_CAMERAS_SIDEBAR_PANEL,
     CONF_CAMERAS_VOICE_RESPONSES,
     CONF_FALLBACK_AREA_ID,
@@ -103,6 +117,7 @@ from .const import (
     DEFAULT_CAMERAS_MAX_LIVE_STREAMS,
     DEFAULT_CAMERAS_MOSAIC_URL,
     DEFAULT_CAMERAS_PTZ_STEP_SECONDS,
+    DEFAULT_CAMERAS_PTZ_ZOOM_SCALING,
     DEFAULT_CAMERAS_SIDEBAR_PANEL,
     DEFAULT_CAMERAS_VOICE_RESPONSES,
     DEFAULT_FRIGATE_URL,
@@ -238,6 +253,10 @@ class AliceCameraManager:
         self._cameras: list[CameraRecord] = []
         self._all_cameras: list[CameraRecord] = []
         self._go2rtc_streams: list[str] = []
+        self._frigate_external_webrtc: bool = False
+        self._frigate_webrtc_candidates: list[str] = []
+        self._mosaic_external_webrtc: bool = False
+        self._mosaic_webrtc_mode: str = "lan_only"
         self._scenarios: list[CameraIntentScenario] = []
         self._last_refresh_mono: float = 0.0
         self._last_error: str | None = None
@@ -257,6 +276,11 @@ class AliceCameraManager:
         self._return_deadlines: dict[str, float] = {}
         self._hold_return_by_camera: dict[str, bool] = {}
         self._ptz_last_broadcast_mono: dict[str, float] = {}
+        self._zoom_tracker = PtzZoomTracker()
+        self._ptz_active_onvif: set[str] = set()
+        self._ptz_active_hi3510: set[str] = set()
+        self._ptz_active_focus: set[str] = set()
+        self._zoom_poll_tasks: dict[str, asyncio.Task[None]] = {}
 
         self._activity_signals: dict[str, CameraActivitySignal] = {}
         self._sensor_map: dict[str, tuple[str, str]] = {}
@@ -451,6 +475,14 @@ class AliceCameraManager:
             return DEFAULT_CAMERAS_PTZ_STEP_SECONDS
 
     @property
+    def ptz_zoom_scaling(self) -> bool:
+        return bool(
+            self.entry.options.get(
+                CONF_CAMERAS_PTZ_ZOOM_SCALING, DEFAULT_CAMERAS_PTZ_ZOOM_SCALING
+            )
+        )
+
+    @property
     def default_fullscreen_quality(self) -> str:
         val = str(
             self.entry.options.get(
@@ -612,6 +644,13 @@ class AliceCameraManager:
         for task in list(self._auto_return_tasks.values()):
             task.cancel()
         self._auto_return_tasks.clear()
+        for task in list(self._zoom_poll_tasks.values()):
+            task.cancel()
+        self._zoom_poll_tasks.clear()
+        self._ptz_active_onvif.clear()
+        self._ptz_active_hi3510.clear()
+        self._ptz_active_focus.clear()
+        self._zoom_tracker.clear()
 
     def _refresh_sensor_subscriptions(self) -> None:
         """Discover Frigate occupancy/motion binary sensors and subscribe to state changes."""
@@ -753,6 +792,26 @@ class AliceCameraManager:
         """Kept for state payload backward compatibility (1-stream mosaic needs no per-tile slots)."""
         return [], {}
 
+    def _read_camera_onvif_secrets(self, camera_ids: Sequence[str]) -> dict[str, str]:
+        """Read optional per-camera ONVIF/CGI passwords from HA secrets.yaml (server-side only)."""
+        secrets_path = Path(self.hass.config.path("secrets.yaml"))
+        if not secrets_path.is_file():
+            return {}
+        try:
+            parsed = yaml.safe_load(secrets_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return {}
+        if not isinstance(parsed, Mapping):
+            return {}
+        found: dict[str, str] = {}
+        for cid in camera_ids:
+            for key in (f"{cid}_onvif_password", f"onvif_password_{cid}", f"{cid}_password"):
+                val = parsed.get(key)
+                if isinstance(val, str) and val.strip():
+                    found[cid] = val.strip()
+                    break
+        return found
+
     async def async_refresh_cameras(self, *, force: bool = False) -> list[CameraRecord]:
         now = time.monotonic()
         if not force and self._cameras and (now - self._last_refresh_mono) < _CACHE_TTL_SECONDS:
@@ -779,6 +838,15 @@ class AliceCameraManager:
                 return self._cameras
 
             raw_cams = frigate_cfg.get("cameras") if isinstance(frigate_cfg, dict) else {}
+            go2rtc_cfg = frigate_cfg.get("go2rtc") if isinstance(frigate_cfg, dict) else None
+            webrtc_cfg = go2rtc_cfg.get("webrtc") if isinstance(go2rtc_cfg, dict) else None
+            candidates = webrtc_cfg.get("candidates") if isinstance(webrtc_cfg, dict) else None
+            self._frigate_webrtc_candidates = (
+                [str(c).strip() for c in candidates if str(c or "").strip()]
+                if isinstance(candidates, (list, tuple))
+                else []
+            )
+            self._frigate_external_webrtc = has_external_webrtc_candidates(candidates)
             onvif_cams: list[str] = []
             if isinstance(raw_cams, dict):
                 for cid, cdata in raw_cams.items():
@@ -805,6 +873,14 @@ class AliceCameraManager:
             if onvif_cams:
                 results = await asyncio.gather(*(_fetch_ptz(cid) for cid in onvif_cams))
                 ptz_map = dict(results)
+            secret_passwords: dict[str, str] = {}
+            if onvif_cams:
+                secret_passwords = await self.hass.async_add_executor_job(
+                    self._read_camera_onvif_secrets, onvif_cams
+                )
+            self._zoom_tracker.update_onvif_configs(
+                frigate_cfg, ptz_map, secret_passwords=secret_passwords
+            )
 
             aliases_cfg = self.entry.options.get(CONF_CAMERAS_ALIASES)
             ptz_cfg = self.entry.options.get(CONF_CAMERAS_PTZ_CONFIG)
@@ -844,7 +920,9 @@ class AliceCameraManager:
             _LOGGER.debug("go2rtc /api/streams fetch failed: %s", err)
         return self._go2rtc_streams
 
-    async def async_get_settings_payload(self, area_id: str) -> dict[str, Any]:
+    async def async_get_settings_payload(
+        self, area_id: str, *, is_external: bool = False
+    ) -> dict[str, Any]:
         await self.async_refresh_cameras(force=not self._all_cameras)
         go2rtc_streams = await self.async_get_go2rtc_streams()
         aid = area_id or self.default_area_id()
@@ -931,12 +1009,21 @@ class AliceCameraManager:
                 "hide_disabled": self.hide_disabled,
                 "voice_responses": self.voice_responses,
                 "ptz_step_seconds": self.ptz_step_seconds,
+                "ptz_zoom_scaling": self.ptz_zoom_scaling,
                 "mosaic_url": self.mosaic_url,
             },
             "areas": area_list,
             "go2rtc_streams": go2rtc_streams,
             "cameras": cam_items,
             "voice_help": voice_help_cats,
+            "transport_info": {
+                "is_external": is_external,
+                "frigate_external_webrtc": self._frigate_external_webrtc,
+                "frigate_webrtc_candidates": list(self._frigate_webrtc_candidates),
+                "mosaic_external_webrtc": self._mosaic_external_webrtc,
+                "mosaic_webrtc_mode": self._mosaic_webrtc_mode,
+                "transports": self.get_transport_plan(is_external=is_external),
+            },
         }
 
     async def async_update_settings(
@@ -1111,6 +1198,7 @@ class AliceCameraManager:
             "live_reasons": live_reasons,
             "default_fullscreen_quality": self.default_fullscreen_quality,
             "ptz_step_seconds": self.ptz_step_seconds,
+            "ptz_zoom_scaling": self.ptz_zoom_scaling,
             "mosaic_url": self.mosaic_url,
             "frigate_error": self._last_error,
             "app_apk_available": apk_local,
@@ -1285,16 +1373,35 @@ class AliceCameraManager:
                 if resp.status != 200:
                     return None
                 data = await resp.json()
+                if isinstance(data, dict):
+                    if "webrtc_external" in data:
+                        self._mosaic_external_webrtc = bool(data.get("webrtc_external"))
+                    if "webrtc_mode" in data:
+                        self._mosaic_webrtc_mode = str(data.get("webrtc_mode") or "lan_only")
                 return data if isinstance(data, dict) else None
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug("mosaic /api/layout fetch failed: %s", err)
             return None
 
+    def get_transport_plan(self, *, is_external: bool) -> dict[str, list[str]]:
+        """Return ordered transport list per stream type for the caller network."""
+        return build_transport_plan(
+            is_external=is_external,
+            frigate_external_webrtc=self._frigate_external_webrtc,
+            mosaic_external_webrtc=self._mosaic_external_webrtc,
+        )
+
     async def async_proxy_webrtc_offer(
-        self, stream: str, raw_body: bytes, content_type: str = "application/sdp"
+        self,
+        stream: str,
+        raw_body: bytes,
+        content_type: str = "application/sdp",
+        *,
+        is_external: bool = False,
     ) -> tuple[int, str, bytes]:
-        """Proxy WebRTC SDP exchange to go2rtc (or GPU mosaic) enforcing ICE-TCP when available."""
+        """Proxy WebRTC SDP exchange to go2rtc (or GPU mosaic) enforcing ICE-TCP on LAN/mosaic."""
         is_mosaic = stream == "mosaic_grid" or stream.startswith("mosaic_")
+        force_tcp = (not is_external) or (is_mosaic and not self._mosaic_external_webrtc)
         upstream = (
             f"{self.mosaic_url}/api/webrtc/{stream}"
             if is_mosaic
@@ -1302,7 +1409,7 @@ class AliceCameraManager:
         )
         forward_body = (
             _strip_udp_candidates(raw_body.decode("utf-8", errors="replace")).encode("utf-8")
-            if "sdp" in content_type.lower()
+            if force_tcp and "sdp" in content_type.lower()
             else raw_body
         )
         timeout = aiohttp.ClientTimeout(total=12 if is_mosaic else 8)
@@ -1319,7 +1426,7 @@ class AliceCameraManager:
                 .split(";")[0]
                 .strip()
             )
-            if resp.status in (200, 201) and "sdp" in resp_ctype.lower():
+            if force_tcp and resp.status in (200, 201) and "sdp" in resp_ctype.lower():
                 resp_body = _prefer_tcp_candidates(
                     resp_body.decode("utf-8", errors="replace")
                 ).encode("utf-8")
@@ -1390,6 +1497,60 @@ class AliceCameraManager:
             blocking=True,
         )
 
+    def _cancel_zoom_poll(self, camera_id: str) -> None:
+        task = self._zoom_poll_tasks.pop(camera_id, None)
+        if task and not task.done():
+            task.cancel()
+
+    def _schedule_zoom_poll(self, camera_id: str, delay: float = 0.3) -> None:
+        if not self._zoom_tracker.has_onvif(camera_id):
+            return
+        self._cancel_zoom_poll(camera_id)
+
+        async def _runner() -> None:
+            try:
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                await self._zoom_tracker.async_refresh_status(
+                    async_get_clientsession(self.hass), camera_id
+                )
+            except asyncio.CancelledError:
+                return
+            except Exception as err:  # noqa: BLE001
+                _LOGGER.debug("PTZ zoom poll %s failed: %s", camera_id, err)
+            finally:
+                if self._zoom_poll_tasks.get(camera_id) is asyncio.current_task():
+                    self._zoom_poll_tasks.pop(camera_id, None)
+
+        self._zoom_poll_tasks[camera_id] = self._create_bg_task(
+            _runner(), f"alice_tv_control_zoom_poll_{camera_id}"
+        )
+
+    async def _async_stop_ptz_hardware(self, cam: CameraRecord) -> None:
+        """Stop PTZ or focus via active direct channel (Hi3510 / ONVIF), otherwise via Frigate."""
+        if cam.camera_id in self._ptz_active_focus:
+            self._ptz_active_focus.discard(cam.camera_id)
+            ok = await self._zoom_tracker.async_onvif_focus_stop(
+                async_get_clientsession(self.hass), cam.camera_id
+            )
+            if ok:
+                return
+        if cam.camera_id in self._ptz_active_hi3510:
+            self._ptz_active_hi3510.discard(cam.camera_id)
+            ok = await self._zoom_tracker.async_hi3510_stop(
+                async_get_clientsession(self.hass), cam.camera_id
+            )
+            if ok:
+                return
+        if cam.camera_id in self._ptz_active_onvif:
+            self._ptz_active_onvif.discard(cam.camera_id)
+            ok = await self._zoom_tracker.async_onvif_stop(
+                async_get_clientsession(self.hass), cam.camera_id
+            )
+            if ok:
+                return
+        await self._async_call_ptz(cam, "stop")
+
     def _cancel_ptz_dispatch(self, camera_id: str) -> None:
         task = self._ptz_dispatch_tasks.pop(camera_id, None)
         if task and not task.done():
@@ -1402,17 +1563,70 @@ class AliceCameraManager:
         argument: str | None = None,
         *,
         stop_after: float | None = None,
+        onvif_velocity: float | None = None,
+        hi3510_speed: int | None = None,
+        fallback_stop_after: float | None = None,
     ) -> None:
         self._cancel_ptz_stop(cam.camera_id)
         self._cancel_ptz_dispatch(cam.camera_id)
         if action == "stop":
             self._ptz_active_motion.pop(cam.camera_id, None)
             self._ptz_extend_requested.discard(cam.camera_id)
+        elif action == "zoom":
+            self._zoom_tracker.on_zoom_start(cam.camera_id, argument or "in")
 
         async def _runner() -> None:
             try:
-                await self._async_call_ptz(cam, action, argument)
-                if action in ("move", "zoom"):
+                effective_stop_after = stop_after
+                if action == "stop":
+                    await self._async_stop_ptz_hardware(cam)
+                elif action == "focus":
+                    self._ptz_active_onvif.discard(cam.camera_id)
+                    self._ptz_active_hi3510.discard(cam.camera_id)
+                    ok = await self._zoom_tracker.async_onvif_focus_move(
+                        async_get_clientsession(self.hass),
+                        cam.camera_id,
+                        argument or "in",
+                    )
+                    if ok:
+                        self._ptz_active_focus.add(cam.camera_id)
+                    else:
+                        self._ptz_active_focus.discard(cam.camera_id)
+                elif action == "move" and (
+                    hi3510_speed is not None or onvif_velocity is not None
+                ):
+                    self._ptz_active_focus.discard(cam.camera_id)
+                    session = async_get_clientsession(self.hass)
+                    direction = argument or "left"
+                    ok_hi = False
+                    if hi3510_speed is not None:
+                        ok_hi = await self._zoom_tracker.async_hi3510_move(
+                            session, cam.camera_id, direction, hi3510_speed
+                        )
+                    if ok_hi:
+                        self._ptz_active_hi3510.add(cam.camera_id)
+                        self._ptz_active_onvif.discard(cam.camera_id)
+                    else:
+                        self._ptz_active_hi3510.discard(cam.camera_id)
+                        ok_onvif = False
+                        if onvif_velocity is not None:
+                            ok_onvif = await self._zoom_tracker.async_onvif_move(
+                                session, cam.camera_id, direction, onvif_velocity
+                            )
+                        if ok_onvif:
+                            self._ptz_active_onvif.add(cam.camera_id)
+                        else:
+                            self._ptz_active_onvif.discard(cam.camera_id)
+                            await self._async_call_ptz(cam, action, argument)
+                            if fallback_stop_after is not None:
+                                effective_stop_after = fallback_stop_after
+                else:
+                    self._ptz_active_onvif.discard(cam.camera_id)
+                    self._ptz_active_hi3510.discard(cam.camera_id)
+                    self._ptz_active_focus.discard(cam.camera_id)
+                    await self._async_call_ptz(cam, action, argument)
+
+                if action in ("move", "zoom", "focus"):
                     self._ptz_active_motion[cam.camera_id] = (action, argument or "")
                     extend = cam.camera_id in self._ptz_extend_requested
                     self._ptz_extend_requested.discard(cam.camera_id)
@@ -1420,8 +1634,8 @@ class AliceCameraManager:
                         PTZ_MANUAL_WATCHDOG_SECONDS
                         if extend
                         else (
-                            stop_after
-                            if stop_after is not None
+                            effective_stop_after
+                            if effective_stop_after is not None
                             else PTZ_MANUAL_WATCHDOG_SECONDS
                         )
                     )
@@ -1453,9 +1667,12 @@ class AliceCameraManager:
         async def _runner() -> None:
             try:
                 await asyncio.sleep(delay)
-                self._ptz_active_motion.pop(cam.camera_id, None)
+                prev_motion = self._ptz_active_motion.pop(cam.camera_id, None)
                 self._ptz_extend_requested.discard(cam.camera_id)
-                await self._async_call_ptz(cam, "stop")
+                if prev_motion and prev_motion[0] == "zoom":
+                    self._zoom_tracker.on_zoom_stop(cam.camera_id)
+                    self._schedule_zoom_poll(cam.camera_id, delay=0.3)
+                await self._async_stop_ptz_hardware(cam)
             except asyncio.CancelledError:
                 return
             except Exception as err:  # noqa: BLE001
@@ -1479,6 +1696,18 @@ class AliceCameraManager:
         keep_moving: bool,
     ) -> None:
         """Start or seamlessly extend a pan/tilt/zoom motion without double-triggering Frigate."""
+        onvif_velocity: float | None = None
+        hi3510_speed: int | None = None
+        fallback_step: float | None = None
+        if op == "move" and self.ptz_zoom_scaling and cam.ptz.has_zoom:
+            zoom_norm = self._zoom_tracker.get_zoom_norm(cam.camera_id)
+            onvif_velocity = compute_scaled_velocity(zoom_norm)
+            hi3510_speed = compute_hi3510_speed(zoom_norm)
+            if zoom_norm > ZOOM_ACTIVE_THRESHOLD:
+                fallback_step = compute_scaled_step_seconds(
+                    self.ptz_step_seconds, zoom_norm
+                )
+
         if keep_moving:
             cur_task = self._ptz_dispatch_tasks.get(cam.camera_id)
             if self._ptz_active_motion.get(cam.camera_id) == (op, target_dir) and (
@@ -1489,16 +1718,30 @@ class AliceCameraManager:
                 self._ptz_extend_requested.add(cam.camera_id)
             else:
                 self._dispatch_ptz(
-                    cam, op, target_dir, stop_after=PTZ_MANUAL_WATCHDOG_SECONDS
+                    cam,
+                    op,
+                    target_dir,
+                    stop_after=PTZ_MANUAL_WATCHDOG_SECONDS,
+                    onvif_velocity=onvif_velocity,
+                    hi3510_speed=hi3510_speed,
                 )
         else:
             self._ptz_extend_requested.discard(cam.camera_id)
+            is_step = timed_ptz or from_voice
             stop_delay = (
-                self.ptz_step_seconds
-                if (timed_ptz or from_voice)
+                max(0.22, self.ptz_step_seconds)
+                if is_step
                 else PTZ_MANUAL_WATCHDOG_SECONDS
             )
-            self._dispatch_ptz(cam, op, target_dir, stop_after=stop_delay)
+            self._dispatch_ptz(
+                cam,
+                op,
+                target_dir,
+                stop_after=stop_delay,
+                onvif_velocity=onvif_velocity,
+                hi3510_speed=hi3510_speed,
+                fallback_stop_after=fallback_step if is_step else None,
+            )
         self._schedule_auto_return(cam)
         self._broadcast_camera_ptz_throttled(cam.camera_id)
 
@@ -1526,6 +1769,9 @@ class AliceCameraManager:
                     await asyncio.sleep(1.0)
                 if cam.ptz.home_preset:
                     await self._async_call_ptz(cam, "preset", cam.ptz.home_preset)
+                if cam.ptz.has_zoom:
+                    self._zoom_tracker.on_home(cam.camera_id)
+                    self._schedule_zoom_poll(cam.camera_id, delay=2.5)
                 self._return_deadlines.pop(cam.camera_id, None)
                 self._auto_return_tasks.pop(cam.camera_id, None)
                 self._broadcast_camera_ptz(cam.camera_id, toast=f"{cam.name}: автовозврат домой")
@@ -1732,6 +1978,8 @@ class AliceCameraManager:
                     state.ptz_mode = False
                     toast = target_cam.name
                     self._broadcast_state(sid, toast=toast)
+                    if target_cam.ptz.has_zoom:
+                        self._schedule_zoom_poll(target_cam.camera_id, delay=0.0)
                     if from_voice:
                         await self._async_launch_tv_app(
                             aid, camera_id=target_cam.camera_id, mode="fullscreen"
@@ -1762,6 +2010,29 @@ class AliceCameraManager:
                     toast = f"{cam.name}: пресетов нет"
                     self._broadcast_state(sid, toast=toast)
 
+        elif action == CAM_ACT_HELP:
+            scope = (argument or "auto").strip().lower()
+            active_cam = (
+                self.get_camera(camera_id or state.active_camera)
+                if (camera_id or state.mode == "fullscreen")
+                else None
+            )
+            eff_mode = "fullscreen" if (camera_id and active_cam) else state.mode
+            reply_msg = format_camera_help_reply(
+                cameras=self._cameras,
+                active_camera=active_cam,
+                mode=eff_mode,
+                quality=state.quality,
+                scope=scope,
+            )
+            is_single = (
+                scope not in ("cameras", "overview")
+                and eff_mode == "fullscreen"
+                and active_cam is not None
+            )
+            toast = f"Справка: {active_cam.name}" if is_single else "Справка по камерам"
+            self._broadcast_state(sid, toast=toast)
+
         elif action == CAM_ACT_PTZ_HOLD_TOGGLE:
             cam = self.get_camera(camera_id or state.active_camera)
             if cam is None:
@@ -1784,6 +2055,7 @@ class AliceCameraManager:
             CAM_ACT_PTZ_MOVE,
             CAM_ACT_PTZ_STOP,
             CAM_ACT_PTZ_ZOOM,
+            CAM_ACT_PTZ_FOCUS,
             CAM_ACT_PTZ_PRESET,
             CAM_ACT_PTZ_HOME,
             CAM_ACT_PTZ_TRACK_ON,
@@ -1799,7 +2071,10 @@ class AliceCameraManager:
                     action, error="Эта камера не поворотная"
                 )
             elif action == CAM_ACT_PTZ_STOP:
-                self._ptz_active_motion.pop(cam.camera_id, None)
+                prev_motion = self._ptz_active_motion.pop(cam.camera_id, None)
+                if prev_motion and prev_motion[0] == "zoom":
+                    self._zoom_tracker.on_zoom_stop(cam.camera_id)
+                    self._schedule_zoom_poll(cam.camera_id, delay=0.3)
                 self._ptz_extend_requested.discard(cam.camera_id)
                 self._cancel_ptz_stop(cam.camera_id)
                 self._dispatch_ptz(cam, "stop")
@@ -1837,6 +2112,54 @@ class AliceCameraManager:
                         keep_moving=keep_moving,
                     )
                     reply_msg = format_camera_voice_reply(action, argument=zdir)
+            elif action == CAM_ACT_PTZ_FOCUS:
+                if not cam.ptz.has_focus:
+                    reply_msg = format_camera_voice_reply(
+                        action, error="Эта камера не поддерживает управление фокусом"
+                    )
+                else:
+                    arg_norm = (argument or "").strip().lower()
+                    if arg_norm in ("auto", "af", "autofocus"):
+                        # Сбрасываем активное движение перед запуском однократного автофокуса
+                        self._cancel_ptz_stop(cam.camera_id)
+                        self._cancel_ptz_dispatch(cam.camera_id)
+                        self._ptz_active_motion.pop(cam.camera_id, None)
+                        self._ptz_extend_requested.discard(cam.camera_id)
+                        if cam.ptz.autofocus_preset:
+                            await self._async_call_ptz(
+                                cam, "preset", cam.ptz.autofocus_preset
+                            )
+                        elif await self._zoom_tracker.async_ensure_hi3510_cgi(
+                            async_get_clientsession(self.hass), cam.camera_id
+                        ):
+                            await self._async_call_ptz(cam, "preset", "preset062")
+                        else:
+                            await self._zoom_tracker.async_onvif_autofocus(
+                                async_get_clientsession(self.hass), cam.camera_id
+                            )
+                        self._broadcast_camera_ptz(
+                            cam.camera_id, toast="Автофокус (AF)"
+                        )
+                        reply_msg = format_camera_voice_reply(
+                            action, argument="auto"
+                        )
+                    else:
+                        fdir = (
+                            "in"
+                            if arg_norm in ("in", "near", "+", "plus")
+                            else "out"
+                        )
+                        self._handle_ptz_motion(
+                            cam,
+                            "focus",
+                            fdir,
+                            timed_ptz=timed_ptz,
+                            from_voice=from_voice,
+                            keep_moving=keep_moving,
+                        )
+                        reply_msg = format_camera_voice_reply(
+                            action, argument=fdir
+                        )
             elif action == CAM_ACT_PTZ_HOME:
                 if not cam.ptz.home_preset:
                     reply_msg = format_camera_voice_reply(
@@ -1848,6 +2171,9 @@ class AliceCameraManager:
                         await self._async_call_ptz(cam, "preset", cam.ptz.pre_return_preset)
                         await asyncio.sleep(0.8)
                     await self._async_call_ptz(cam, "preset", cam.ptz.home_preset)
+                    if cam.ptz.has_zoom:
+                        self._zoom_tracker.on_home(cam.camera_id)
+                        self._schedule_zoom_poll(cam.camera_id, delay=2.5)
                     self._broadcast_camera_ptz(cam.camera_id, toast=f"{cam.name}: дом")
                     reply_msg = format_camera_voice_reply(action)
             elif action in (CAM_ACT_PTZ_TRACK_ON, CAM_ACT_PTZ_TRACK_OFF):
@@ -1891,8 +2217,12 @@ class AliceCameraManager:
 
                     if spec.role == "home":
                         self._cancel_auto_return(cam.camera_id)
+                        if cam.ptz.has_zoom:
+                            self._zoom_tracker.on_home(cam.camera_id)
                     else:
                         self._schedule_auto_return(cam)
+                    if cam.ptz.has_zoom:
+                        self._schedule_zoom_poll(cam.camera_id, delay=2.5)
                     self._broadcast_camera_ptz(cam.camera_id, toast=f"{cam.name}: {spec.label}")
                     reply_msg = format_camera_voice_reply(
                         action, preset_name=spec.label

@@ -24,11 +24,11 @@ const LIVE_EDGE_RESYNC_COOLDOWN_MS = 2500;
  * and last-resort transport continuity (WebRTC -> MP4 -> JPG with recovery).
  */
 export class FullscreenStreamController {
-  constructor({ videoEl, stagingVideoEl = null, fallbackImgEl, loadingEl, urlBuilder, sendWebRtcOffer, onStatus, onProfileChange }) {
+  constructor({ videoEl, stagingVideoEl = null, fallbackImgEl, loadingEl, urlBuilder, sendWebRtcOffer, onStatus, onProfileChange, preferMp4 = false }) {
     Object.assign(this, {
       _activeVideo: videoEl, _stagingVideo: stagingVideoEl, _fallbackImg: fallbackImgEl, _loadingEl: loadingEl,
       _urlBuilder: urlBuilder, _sendOffer: sendWebRtcOffer, _onStatus: onStatus, _onProfileChange: onProfileChange,
-      _active: false, _cam: null, _activeKey: "", _activeStreamName: "", _desiredQuality: "main",
+      _preferMp4: Boolean(preferMp4), _active: false, _cam: null, _activeKey: "", _activeStreamName: "", _desiredQuality: "main",
       _activeProfile: "main", _profileReason: "normal", _transport: "WebRTC", _fps: null, _hasVisibleFrame: false,
       _activeRtcHandle: null, _stagingRtcHandle: null, _transportHandle: null, _watchdog: null,
       _startTimer: null, _statsTimer: null, _recoveryTimer: null, _lastMetrics: null,
@@ -157,7 +157,7 @@ export class FullscreenStreamController {
     clearTimeout(this._recoveryTimer);
     this._recoveryTimer = null;
     const cam = this._cam;
-    if (!this._active || !cam) return;
+    if (!this._active || !cam || this._preferMp4) return;
     const gen = this._swapGeneration;
     this._recoveryTimer = setTimeout(() => {
       this._recoveryTimer = null;
@@ -314,12 +314,12 @@ export class FullscreenStreamController {
     const resolved = resolveStreamTarget(cam, desiredQuality, requestedProfile, reason);
     const key = `${cam.camera_id}:${resolved.streamName}`;
 
-    if (isSameCam && this._activeKey === key && this._transport === "WebRTC" && (!this._pendingTargetKey || this._pendingTargetKey === key)) {
+    if (isSameCam && this._activeKey === key && (this._transport === "WebRTC" || (this._preferMp4 && this._transport === "MP4")) && (!this._pendingTargetKey || this._pendingTargetKey === key)) {
       const prevReason = this._profileReason;
       this._desiredQuality = resolved.desiredQuality;
       this._profileReason = resolved.reason;
       if (this._profileReason !== "adaptive") { clearTimeout(this._recoveryTimer); this._recoveryTimer = null; }
-      else if (prevReason !== "adaptive") this._scheduleAdaptiveUpgrade();
+      else if (prevReason !== "adaptive" && !this._preferMp4) this._scheduleAdaptiveUpgrade();
       this._emit();
       return this._notifyProfileChange();
     }
@@ -328,6 +328,13 @@ export class FullscreenStreamController {
       this._profileReason = resolved.reason;
       this._emit();
       return this._notifyProfileChange();
+    }
+    if (this._preferMp4) {
+      if (!isSameCam) this.stop();
+      Object.assign(this, { _active: true, _cam: cam, _activeKey: key, _activeStreamName: resolved.streamName, _desiredQuality: resolved.desiredQuality, _activeProfile: resolved.profile, _profileReason: resolved.reason });
+      this._activateTransport("MP4", cam, resolved.streamName);
+      if (typeof onSwapped === "function") onSwapped();
+      return;
     }
     if (isSameCam && this._hasVisibleFrame && this._stagingVideo) {
       this._cam = cam;

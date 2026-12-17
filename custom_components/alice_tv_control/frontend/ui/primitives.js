@@ -115,13 +115,6 @@ export function formatLiveLabel(cam, { gridMode } = {}) {
 
 export function buildCameraBadges(targetEl, cam, { streamTag = "", gridMode = "mosaic" } = {}) {
   targetEl.innerHTML = "";
-  if (streamTag === "LIVE") {
-    targetEl.appendChild(badge({ text: formatLiveLabel(cam, { gridMode }), extraClass: "badge-live" }));
-  } else if (streamTag === "CONNECTING") {
-    targetEl.appendChild(badge({ text: "Подкл.", extraClass: "badge-connecting" }));
-  } else if (streamTag === "SNAPSHOT" || streamTag === "JPG") {
-    targetEl.appendChild(badge({ text: "Фото", extraClass: "badge-jpg" }));
-  }
   if (cam.last_plate) {
     targetEl.appendChild(badge({ text: cam.last_plate, extraClass: "badge-plate" }));
   }
@@ -133,5 +126,16 @@ export function buildCameraBadges(targetEl, cam, { streamTag = "", gridMode = "m
   }
   if (!cam.enabled) {
     targetEl.appendChild(badge({ text: "Выкл", extraClass: "badge-off" }));
+  } else if (streamTag === "LIVE") {
+    const liveText = formatLiveLabel(cam, { gridMode });
+    targetEl.appendChild(
+      el("span", { class: "badge badge-live", "aria-label": liveText }, [
+        el("span", { class: "badge-live-text" }, liveText),
+      ])
+    );
+  } else if (streamTag === "CONNECTING") {
+    targetEl.appendChild(badge({ text: "Подкл.", extraClass: "badge-connecting" }));
+  } else if (streamTag === "SNAPSHOT" || streamTag === "JPG") {
+    targetEl.appendChild(badge({ text: "Фото", extraClass: "badge-jpg" }));
   }
 }

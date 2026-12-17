@@ -411,6 +411,7 @@ CONF_CAMERAS_APK_URL: Final = "cameras_apk_url"
 CONF_CAMERAS_ALLOW_LAN_NO_AUTH: Final = "cameras_allow_lan_no_auth"
 CONF_CAMERAS_ACCESS_TOKEN: Final = "cameras_access_token"
 CONF_CAMERAS_PTZ_STEP_SECONDS: Final = "cameras_ptz_step_seconds"
+CONF_CAMERAS_PTZ_ZOOM_SCALING: Final = "cameras_ptz_zoom_scaling"
 CONF_CAMERAS_ALIASES: Final = "cameras_aliases"
 CONF_CAMERAS_PTZ_CONFIG: Final = "cameras_ptz_config"
 CONF_CAMERAS_DEFAULT_AREA: Final = "cameras_default_area"
@@ -438,6 +439,7 @@ DEFAULT_CAMERAS_APK_URL: Final = (
 )
 DEFAULT_CAMERAS_ALLOW_LAN_NO_AUTH: Final = False
 DEFAULT_CAMERAS_PTZ_STEP_SECONDS: Final = 0.3
+DEFAULT_CAMERAS_PTZ_ZOOM_SCALING: Final = True
 DEFAULT_CAMERAS_FULLSCREEN_QUALITY: Final = "main"
 DEFAULT_CAMERAS_GRID_MODE: Final = "snapshots"
 DEFAULT_CAMERAS_GRID_LAYOUT: Final = "auto"
@@ -478,8 +480,10 @@ CAM_ACT_QUALITY: Final = "quality"
 CAM_ACT_PTZ_MOVE: Final = "ptz_move"
 CAM_ACT_PTZ_STOP: Final = "ptz_stop"
 CAM_ACT_PTZ_ZOOM: Final = "ptz_zoom"
+CAM_ACT_PTZ_FOCUS: Final = "ptz_focus"
 CAM_ACT_PTZ_PRESET: Final = "ptz_preset"
 CAM_ACT_PTZ_LIST_PRESETS: Final = "ptz_list_presets"
+CAM_ACT_HELP: Final = "help"
 CAM_ACT_PTZ_HOME: Final = "ptz_home"
 CAM_ACT_PTZ_TRACK_ON: Final = "ptz_track_on"
 CAM_ACT_PTZ_TRACK_OFF: Final = "ptz_track_off"
@@ -494,6 +498,7 @@ PTZ_CAMERA_ACTIONS: Final[frozenset[str]] = frozenset(
         CAM_ACT_PTZ_MOVE,
         CAM_ACT_PTZ_STOP,
         CAM_ACT_PTZ_ZOOM,
+        CAM_ACT_PTZ_FOCUS,
         CAM_ACT_PTZ_PRESET,
         CAM_ACT_PTZ_HOME,
         CAM_ACT_PTZ_TRACK_ON,
@@ -512,8 +517,10 @@ ALL_CAMERA_ACTIONS: Final[tuple[str, ...]] = (
     CAM_ACT_PTZ_MOVE,
     CAM_ACT_PTZ_STOP,
     CAM_ACT_PTZ_ZOOM,
+    CAM_ACT_PTZ_FOCUS,
     CAM_ACT_PTZ_PRESET,
     CAM_ACT_PTZ_LIST_PRESETS,
+    CAM_ACT_HELP,
     CAM_ACT_PTZ_HOME,
     CAM_ACT_PTZ_TRACK_ON,
     CAM_ACT_PTZ_TRACK_OFF,

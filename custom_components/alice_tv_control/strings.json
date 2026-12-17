@@ -96,6 +96,7 @@
           "cameras_access_token": "Токен доступа (опционально для внешнего доступа)",
           "cameras_default_area": "Комната по умолчанию (area_id)",
           "cameras_ptz_step_seconds": "Шаг поворота/зума PTZ (сек, пульт и голос)",
+          "cameras_ptz_zoom_scaling": "Адаптивный шаг PTZ при приближении (зум)",
           "cameras_fullscreen_quality": "Качество по умолчанию на полном экране",
           "cameras_grid_mode": "Режим сетки камер",
           "cameras_grid_layout": "Размер сетки камер (по страницам)",

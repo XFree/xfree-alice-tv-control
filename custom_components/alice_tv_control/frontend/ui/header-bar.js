@@ -19,8 +19,8 @@ export function formatGridModeBadge({
     if (mosaicStatus && mosaicStatus.isPlaying) {
       const backend = mosaicStatus.hwAccel && mosaicStatus.hwAccel.backend;
       const prefix = backend === "cpu" ? "CPU Мозаика" : "GPU Мозаика";
-      const fpsTxt = Number.isFinite(mosaicStatus.fps) ? ` · ${Math.round(mosaicStatus.fps)} fps` : "";
-      return `${prefix}${fpsTxt}`;
+      const tag = mosaicStatus.transport === "fMP4" ? " · fMP4" : Number.isFinite(mosaicStatus.fps) ? ` · ${Math.round(mosaicStatus.fps)} fps` : "";
+      return `${prefix}${tag}`;
     }
     if (mosaicStatus && mosaicStatus.offline) {
       return "Мозаика оффлайн · Снапшоты";

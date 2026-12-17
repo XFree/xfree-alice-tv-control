@@ -4,6 +4,12 @@
 import { connectWebRtcStream, releaseVideoElement } from "../core/media.js";
 import { el } from "../ui/primitives.js";
 
+const PREWARM_MARGIN = "240px 0px";
+const OFFSCREEN_GRACE_MS = 14000;
+const WEBRTC_TIMEOUT_MS = 7500;
+const MP4_TIMEOUT_MS = 9000;
+const RETRY_MS = 15000;
+
 export const GRID_LAYOUT_SPECS = {
   "2x2": { cols: 2, rows: 2, canvasW: 1280, canvasH: 720 },
   "3x2": { cols: 3, rows: 2, canvasW: 1920, canvasH: 720 },
@@ -74,11 +80,13 @@ export function resolveGridNavAction(key, focusedIndex, count, cols, totalPages)
 }
 
 export class GridTileLayer {
-  constructor({ urlBuilder, sendWebRtcOffer, onTileStateChange } = {}) {
+  constructor({ urlBuilder, sendWebRtcOffer, onTileStateChange, preferMp4 = false } = {}) {
     this._urlBuilder = urlBuilder;
     this._sendWebRtcOffer = sendWebRtcOffer;
     this._onTileStateChange = onTileStateChange;
+    this._preferMp4 = Boolean(preferMp4);
     this._tiles = new Map();
+    this._observer = null;
     this._mode = "snapshots";
     this._paused = false;
     this._generation = 0;
@@ -92,6 +100,7 @@ export class GridTileLayer {
     this.teardown();
     this._mode = mode === "webrtc" ? "webrtc" : "snapshots";
     const gen = this._generation;
+    const tileByCard = new Map();
     entries.forEach(({ cam, card, canvasEl }) => {
       const tile = {
         cam,
@@ -99,45 +108,104 @@ export class GridTileLayer {
         canvasEl: canvasEl || null,
         videoEl: null,
         rtc: null,
+        mp4Timer: null,
         retryTimer: null,
-        state: this._mode === "webrtc" ? "connecting" : "snapshot",
+        idleTimer: null,
+        visible: false,
+        state: this._mode === "webrtc" ? "idle" : "snapshot",
       };
       this._tiles.set(cam.camera_id, tile);
-      if (this._mode === "webrtc" && !this._paused && tile.card) {
-        this._attachWebRtc(tile, gen);
-      }
+      if (tile.card) tileByCard.set(tile.card, tile);
     });
+    if (this._mode !== "webrtc" || this._paused) return;
+    if (typeof IntersectionObserver === "function") {
+      this._observer = new IntersectionObserver(
+        (items) => {
+          if (gen !== this._generation || this._paused || this._mode !== "webrtc") return;
+          items.forEach((entry) => {
+            const tile = tileByCard.get(entry.target);
+            if (!tile) return;
+            if (entry.isIntersecting) {
+              tile.visible = true;
+              clearTimeout(tile.idleTimer);
+              tile.idleTimer = null;
+              if (tile.state === "idle" || tile.state === "snapshot") {
+                this._startOptimalStream(tile, gen);
+              }
+            } else {
+              tile.visible = false;
+              if (!tile.idleTimer) {
+                tile.idleTimer = setTimeout(() => {
+                  tile.idleTimer = null;
+                  this._parkTile(tile, gen);
+                }, OFFSCREEN_GRACE_MS);
+              }
+            }
+          });
+        },
+        { rootMargin: PREWARM_MARGIN, threshold: 0.01 }
+      );
+      tileByCard.forEach((_tile, card) => this._observer.observe(card));
+    } else {
+      this._tiles.forEach((tile) => {
+        tile.visible = true;
+        if (tile.card) this._startOptimalStream(tile, gen);
+      });
+    }
   }
 
-  _attachWebRtc(tile, gen) {
-    if (gen !== this._generation || this._paused || this._mode !== "webrtc" || !tile.card) return;
+  _ensureVideoEl(tile) {
+    if (tile.videoEl) return tile.videoEl;
+    const videoEl = el("video", {
+      class: "tile-webrtc-video",
+      autoplay: true,
+      muted: true,
+      playsinline: true,
+    });
+    if (tile.canvasEl && tile.canvasEl.parentNode === tile.card) {
+      tile.canvasEl.insertAdjacentElement("afterend", videoEl);
+    } else {
+      tile.card.appendChild(videoEl);
+    }
+    tile.videoEl = videoEl;
+    return videoEl;
+  }
+
+  _clearTileStreams(tile) {
+    clearTimeout(tile.mp4Timer);
+    clearTimeout(tile.retryTimer);
+    tile.mp4Timer = null;
+    tile.retryTimer = null;
     if (tile.rtc) {
       tile.rtc.close();
       tile.rtc = null;
     }
-    if (!tile.videoEl) {
-      const videoEl = el("video", {
-        class: "tile-webrtc-video",
-        autoplay: true,
-        muted: true,
-        playsinline: true,
-      });
-      if (tile.canvasEl && tile.canvasEl.parentNode === tile.card) {
-        tile.canvasEl.insertAdjacentElement("afterend", videoEl);
-      } else {
-        tile.card.appendChild(videoEl);
-      }
-      tile.videoEl = videoEl;
+    if (tile.videoEl) {
+      tile.videoEl.onplaying = null;
+      releaseVideoElement(tile.videoEl);
+      tile.videoEl.classList.remove("ready");
     }
-    tile.videoEl.classList.remove("ready");
+  }
+
+  _startOptimalStream(tile, gen) {
+    if (gen !== this._generation || this._paused || this._mode !== "webrtc" || !tile.card) return;
+    if (this._preferMp4) this._attachMp4(tile, gen);
+    else this._attachWebRtc(tile, gen);
+  }
+
+  _attachWebRtc(tile, gen) {
+    if (gen !== this._generation || this._paused || this._mode !== "webrtc" || !tile.card) return;
+    this._clearTileStreams(tile);
+    const videoEl = this._ensureVideoEl(tile);
     tile.state = "connecting";
+    this._onTileStateChange?.(tile.cam.camera_id, "CONNECTING");
     const streamName = tile.cam.sub_stream || tile.cam.main_stream || tile.cam.camera_id;
     tile.rtc = connectWebRtcStream({
       streamName,
-      videoEl: tile.videoEl,
+      videoEl,
       urlBuilder: this._urlBuilder,
       sendOffer: this._sendWebRtcOffer,
-      timeoutMs: 6500,
+      timeoutMs: WEBRTC_TIMEOUT_MS,
       isStale: () => gen !== this._generation || this._paused || this._mode !== "webrtc",
       onReady: () => {
         if (gen !== this._generation || !tile.videoEl) return;
@@ -146,33 +214,74 @@ export class GridTileLayer {
         this._onTileStateChange?.(tile.cam.camera_id, "LIVE");
       },
       onFallback: () => {
-        if (gen !== this._generation) return;
-        if (tile.videoEl) tile.videoEl.classList.remove("ready");
-        tile.state = "fallback";
-        this._onTileStateChange?.(tile.cam.camera_id, "SNAPSHOT");
-        clearTimeout(tile.retryTimer);
-        tile.retryTimer = setTimeout(() => {
-          if (gen === this._generation && !this._paused && this._mode === "webrtc") {
-            this._attachWebRtc(tile, gen);
-          }
-        }, 8000);
+        if (gen !== this._generation || this._paused || this._mode !== "webrtc") return;
+        if (tile.rtc) {
+          tile.rtc.close();
+          tile.rtc = null;
+        }
+        this._attachMp4(tile, gen);
       },
     });
+  }
+
+  _attachMp4(tile, gen) {
+    if (gen !== this._generation || this._paused || this._mode !== "webrtc" || !tile.card) return;
+    this._clearTileStreams(tile);
+    const videoEl = this._ensureVideoEl(tile);
+    tile.state = "connecting_mp4";
+    const streamName = tile.cam.sub_stream || tile.cam.main_stream || tile.cam.camera_id;
+    const mp4Url = this._urlBuilder
+      ? this._urlBuilder(`/api/alice_tv_control/cameras/stream/${encodeURIComponent(streamName)}.mp4`)
+      : `/api/alice_tv_control/cameras/stream/${encodeURIComponent(streamName)}.mp4`;
+
+    const failMp4 = () => {
+      if (gen !== this._generation) return;
+      this._clearTileStreams(tile);
+      tile.state = "snapshot";
+      this._onTileStateChange?.(tile.cam.camera_id, "SNAPSHOT");
+      tile.retryTimer = setTimeout(() => {
+        if (gen === this._generation && !this._paused && this._mode === "webrtc" && tile.visible) {
+          this._startOptimalStream(tile, gen);
+        }
+      }, RETRY_MS);
+    };
+    const markReady = () => {
+      if (gen !== this._generation || !tile.videoEl || tile.videoEl.videoWidth <= 0) return;
+      clearTimeout(tile.mp4Timer);
+      tile.mp4Timer = null;
+      tile.videoEl.classList.add("ready");
+      tile.state = "live_mp4";
+      this._onTileStateChange?.(tile.cam.camera_id, "LIVE");
+    };
+
+    tile.mp4Timer = setTimeout(failMp4, MP4_TIMEOUT_MS);
+    videoEl.onloadeddata = markReady;
+    videoEl.onplaying = markReady;
+    videoEl.onerror = failMp4;
+    videoEl.src = mp4Url;
+    videoEl.play().catch(() => {});
+  }
+
+  _parkTile(tile, gen) {
+    if (gen !== this._generation || tile.visible) return;
+    this._clearTileStreams(tile);
+    tile.state = "idle";
+    this._onTileStateChange?.(tile.cam.camera_id, "SNAPSHOT");
   }
 
   getTileStreamTag(cameraId) {
     if (this._mode !== "webrtc") return "SNAPSHOT";
     const tile = this._tiles.get(cameraId);
     if (!tile) return "CONNECTING";
-    if (tile.state === "live") return "LIVE";
-    if (tile.state === "fallback") return "SNAPSHOT";
+    if (tile.state === "live" || tile.state === "live_mp4") return "LIVE";
+    if (tile.state === "snapshot" || tile.state === "idle") return "SNAPSHOT";
     return "CONNECTING";
   }
 
   getLiveCount() {
     let n = 0;
     this._tiles.forEach((tile) => {
-      if (tile.state === "live") n += 1;
+      if (tile.state === "live" || tile.state === "live_mp4") n += 1;
     });
     return n;
   }
@@ -183,7 +292,7 @@ export class GridTileLayer {
       return cameras
         .filter((c) => {
           const tile = this._tiles.get(c.camera_id);
-          return !tile || tile.state !== "live";
+          return tile && tile.visible && tile.state !== "live" && tile.state !== "live_mp4";
         })
         .map((c) => c.camera_id)
         .sort();
@@ -193,15 +302,15 @@ export class GridTileLayer {
 
   teardown() {
     this._generation += 1;
+    if (this._observer) {
+      this._observer.disconnect();
+      this._observer = null;
+    }
     this._tiles.forEach((tile) => {
-      clearTimeout(tile.retryTimer);
-      tile.retryTimer = null;
-      if (tile.rtc) {
-        tile.rtc.close();
-        tile.rtc = null;
-      }
+      clearTimeout(tile.idleTimer);
+      tile.idleTimer = null;
+      this._clearTileStreams(tile);
       if (tile.videoEl) {
-        releaseVideoElement(tile.videoEl);
         tile.videoEl.remove();
         tile.videoEl = null;
       }

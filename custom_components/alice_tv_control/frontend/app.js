@@ -1,11 +1,4 @@
-import {
-  CameraApiClient,
-  CameraWsTransport,
-  normalizeGridLayout,
-  normalizeGridMode,
-  resolveDeviceSessionId,
-  stripTokenFromUrl,
-} from "./core/api.js";
+import { CameraApiClient, CameraWsTransport, normalizeGridLayout, normalizeGridMode, resolveDeviceSessionId, stripTokenFromUrl } from "./core/api.js";
 import { applyDeviceProfile, resolveEffectiveGridMode } from "./core/view-profile.js";
 import { BaseLightElement, defineElement } from "./core/wc.js";
 import { el } from "./ui/primitives.js";
@@ -29,6 +22,7 @@ const KEY_DOWN_MAP = {
   PageDown: "ChannelDown",
   ContextMenu: "Menu",
   F2: "Menu",
+  MediaPlayPause: "FocusToggle", ColorF2Yellow: "FocusToggle", f: "FocusToggle", F: "FocusToggle",
 };
 
 export class AliceCameraApp extends BaseLightElement {
@@ -42,6 +36,10 @@ export class AliceCameraApp extends BaseLightElement {
       inIframe = true;
     }
     this._isPanel = Boolean(this._boot.isPanel) || inIframe;
+    this._isExternal = Boolean(this._boot.isExternal);
+    const tr = this._boot.transports || {};
+    this._mosaicPreferMp4 = Array.isArray(tr.mosaic) ? tr.mosaic[0] === "mp4" : this._isExternal;
+    this._cameraPreferMp4 = Array.isArray(tr.camera) ? tr.camera[0] === "mp4" : false;
     this._isNative =
       Boolean(window.AliceTvCamerasApp) || /AliceTvCamerasApp/i.test(navigator.userAgent);
 
@@ -142,6 +140,7 @@ export class AliceCameraApp extends BaseLightElement {
       },
       onMosaicStatus: (st) => { this._mosaicStatus = st; this._updateModeLabel(); },
       onTileWebRtcChange: (liveCount) => { this._webrtcLiveCount = liveCount; this._updateModeLabel(); },
+      preferMp4: this._mosaicPreferMp4, cameraPreferMp4: this._cameraPreferMp4,
       onExitApp: () => this._exitApp(),
     });
 
@@ -150,6 +149,7 @@ export class AliceCameraApp extends BaseLightElement {
       sendWebRtcOffer: (stream, sdp) => this._api.sendWebRtcOffer(stream, sdp),
       onAction: (action, extra) => this._postAction(action, extra),
       onToast: (msg, ms) => this.showToast(msg, ms),
+      preferMp4: this._cameraPreferMp4,
     });
 
     this._settingsEl.configure({
@@ -231,15 +231,15 @@ export class AliceCameraApp extends BaseLightElement {
       const tag = ev.target && ev.target.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       const mapped = KEY_DOWN_MAP[ev.key] || ev.key;
-      if (mapped.startsWith("Arrow") || mapped === "Enter" || mapped === "Back" || mapped === "ChannelUp" || mapped === "ChannelDown") {
+      if (mapped.startsWith("Arrow") || mapped === "Enter" || mapped === "Back" || mapped === "ChannelUp" || mapped === "ChannelDown" || mapped === "FocusToggle") {
         ev.preventDefault();
       }
       this._handleTvKey(mapped, "down", ev.repeat);
     });
 
     this.listen(window, "keyup", (ev) => {
-      const keyMap = { PageUp: "ChannelUp", PageDown: "ChannelDown" };
-      this._handleTvKey(keyMap[ev.key] || ev.key, "up", false);
+      const mapped = KEY_DOWN_MAP[ev.key] || ev.key;
+      this._handleTvKey(mapped, "up", false);
     });
 
     this.listen(document, "visibilitychange", () => {
@@ -265,12 +265,17 @@ export class AliceCameraApp extends BaseLightElement {
 
   showToast(msg, ms = 2600) {
     if (!msg) return;
+    const place = () => {
+      const fsOpen = this._fsEl && !this._fsEl.classList.contains("hidden");
+      const anchor = fsOpen ? this._fsEl.querySelector(".fs-hud:not(.dimmed) .fs-hud-top") : this._header && this._header.root;
+      this._toastEl.style.top = `${anchor ? Math.max(12, Math.round(anchor.getBoundingClientRect().bottom + 8)) : 16}px`;
+    };
+    place();
+    requestAnimationFrame(place);
     this._toastEl.textContent = msg;
     this._toastEl.classList.remove("hidden");
     clearTimeout(this._toastTimer);
-    this._toastTimer = this.addTimer(
-      setTimeout(() => this._toastEl.classList.add("hidden"), ms)
-    );
+    this._toastTimer = this.addTimer(setTimeout(() => this._toastEl.classList.add("hidden"), ms));
   }
 
   async _postAction(action, extra = {}) {
@@ -281,7 +286,7 @@ export class AliceCameraApp extends BaseLightElement {
   }
 
   _effectiveGridMode() {
-    return resolveEffectiveGridMode(this._gridModeOverride || this._gridMode, this._deviceProfile);
+    return resolveEffectiveGridMode(this._gridModeOverride || this._gridMode, this._deviceProfile, undefined, { cameraPreferMp4: this._cameraPreferMp4 });
   }
 
   _stepPage(delta) {

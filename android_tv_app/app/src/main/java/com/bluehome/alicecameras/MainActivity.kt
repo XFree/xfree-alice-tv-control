@@ -737,6 +737,10 @@ class MainActivity : Activity() {
         KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> "Back"
         KeyEvent.KEYCODE_CHANNEL_UP -> "ChannelUp"
         KeyEvent.KEYCODE_CHANNEL_DOWN -> "ChannelDown"
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_PLAY,
+        KeyEvent.KEYCODE_MEDIA_PAUSE -> "MediaPlayPause"
+        KeyEvent.KEYCODE_PROG_YELLOW -> "ColorF2Yellow"
         KeyEvent.KEYCODE_MEDIA_NEXT -> "ArrowRight"
         KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "ArrowLeft"
         KeyEvent.KEYCODE_MENU -> "Menu"

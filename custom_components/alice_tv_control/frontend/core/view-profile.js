@@ -45,11 +45,16 @@ export function setGridStreamPref(pref) {
   return clean;
 }
 
-export function resolveEffectiveGridMode(serverMode, deviceProfile, streamPref = getGridStreamPref()) {
+export function resolveEffectiveGridMode(
+  serverMode,
+  deviceProfile,
+  streamPref = getGridStreamPref(),
+  { cameraPreferMp4 = false } = {}
+) {
   if (streamPref === "webrtc" || streamPref === "mosaic" || streamPref === "snapshots") {
     return streamPref;
   }
-  if (deviceProfile === "mobile") return "webrtc";
+  if (deviceProfile === "mobile") return cameraPreferMp4 ? "snapshots" : "webrtc";
   return serverMode === "snapshots" ? "snapshots" : "mosaic";
 }
 

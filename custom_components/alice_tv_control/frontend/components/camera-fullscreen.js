@@ -1,18 +1,16 @@
 import { BaseLightElement, defineElement } from "../core/wc.js";
 import { button, el } from "../ui/primitives.js";
-import { createFullscreenControls } from "./camera-fullscreen-controls.js";
+import { bindFullscreenInteractions, createFullscreenControls, syncFullscreenPtzUi } from "./camera-fullscreen-controls.js";
 import {
   clearPtzInputTimers,
   endPtzInput,
   handleFullscreenKey,
   startPtzInput,
+  togglePtzFocusMode,
+  triggerPtzAutofocus,
 } from "./camera-fullscreen-keys.js";
 import { FullscreenStreamController } from "./fullscreen-stream.js";
-import {
-  PTZ_TRANSIENT_PRESET_MS,
-  PTZ_TRANSIENT_ZOOM_MS,
-  PtzQualityController,
-} from "./ptz-quality-controller.js";
+import { PTZ_TRANSIENT_PRESET_MS, PTZ_TRANSIENT_ZOOM_MS, PtzQualityController } from "./ptz-quality-controller.js";
 
 export class AliceCameraFullscreen extends BaseLightElement {
   constructor() {
@@ -22,6 +20,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._cam = null;
     this._state = {};
     this._ptzMode = false;
+    this._ptzFocusMode = false;
     this._presetBarOpen = false;
     this._hudFocusMode = false;
     this._hudFocusIdx = 0;
@@ -35,6 +34,9 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._ptzHighlightTimer = null;
     this._ptzPressStartedAt = 0;
     this._ptzSafetyTimer = null;
+    this._focusToggleHoldTimer = null;
+    this._focusToggleHeldKey = null;
+    this._focusToggleLongFired = false;
     this._returnAnchor = null;
     this._callbacks = {};
     this._streamCtrl = null;
@@ -47,8 +49,8 @@ export class AliceCameraFullscreen extends BaseLightElement {
     });
   }
 
-  configure({ urlBuilder, sendWebRtcOffer, onAction, onToast }) {
-    this._callbacks = { urlBuilder, sendWebRtcOffer, onAction, onToast };
+  configure({ urlBuilder, sendWebRtcOffer, onAction, onToast, preferMp4 = false }) {
+    this._callbacks = { urlBuilder, sendWebRtcOffer, onAction, onToast, preferMp4 };
     this._ensureDom();
   }
 
@@ -110,12 +112,22 @@ export class AliceCameraFullscreen extends BaseLightElement {
       onCastToTv: () => this._post("cast_to_tv", { camera_id: this._cam && this._cam.camera_id }),
       onShowGrid: () => this._post("show_grid"),
       onPtzMoveStart: (dir) => startPtzInput(this, `ptr:move:${dir}`, "ptz_move", dir),
-      onPtzZoomStart: (dir) => startPtzInput(this, `ptr:zoom:${dir}`, "ptz_zoom", dir),
+      onPtzZoomStart: (dir) =>
+        startPtzInput(
+          this,
+          `ptr:zoom:${dir}`,
+          this._ptzFocusMode && this._cam && this._cam.ptz && this._cam.ptz.has_focus ? "ptz_focus" : "ptz_zoom",
+          dir
+        ),
       onPtzStop: () => endPtzInput(this, null),
+      onToggleFocusMode: () => togglePtzFocusMode(this),
+      onAutofocus: () => triggerPtzAutofocus(this),
     });
 
     this._ptzCrosshair = ctrls.ptzCrosshair;
+    this._ptzBadgeEl = ctrls.ptzBadgeEl;
     this._zoomGroupEl = ctrls.zoomGroup;
+    this._focusToggleBtn = ctrls.focusToggleBtn;
     this._ptzArrows = ctrls.ptzArrows || {};
     this._zoomButtons = ctrls.zoomButtons || {};
     this._hudButtons = ctrls.hudButtons || [];
@@ -139,6 +151,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
       loadingEl: this._loadingEl,
       urlBuilder: (p) => this._callbacks.urlBuilder(p),
       sendWebRtcOffer: (s, sdp) => this._callbacks.sendWebRtcOffer(s, sdp),
+      preferMp4: Boolean(this._callbacks.preferMp4),
       onStatus: (text) => {
         if (this._transportEl) this._transportEl.textContent = text;
       },
@@ -157,9 +170,9 @@ export class AliceCameraFullscreen extends BaseLightElement {
 
     this.listen(this._videoA, "resize", () => this._streamCtrl && this._streamCtrl.updateResolution());
     this.listen(this._videoB, "resize", () => this._streamCtrl && this._streamCtrl.updateResolution());
-    this.appendChild(el("div", { class: "video-stage" }, [this._videoB, this._videoA, this._fallbackImg, this._loadingEl]));
-    this.appendChild(this._ptzCrosshair);
-    this.appendChild(this._hudEl);
+    const stageEl = el("div", { class: "video-stage" }, [this._videoB, this._videoA, this._fallbackImg, this._loadingEl]);
+    this.append(stageEl, this._ptzCrosshair, this._hudEl);
+    bindFullscreenInteractions(this, stageEl, this._hudEl);
   }
 
   _post(action, extra = {}) {
@@ -185,6 +198,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._ptzHoldExtended = false;
     this._clearPtzHighlights();
     this._ptzMode = false;
+    this._ptzFocusMode = false;
     if (focusHud) {
       this._hudFocusMode = true;
       const vis = this._visibleHudButtons();
@@ -216,8 +230,10 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._isTvSession = Boolean(isTvSession);
     if (Number.isFinite(Number(ptzStepSeconds)) && Number(ptzStepSeconds) > 0) this._ptzStepSeconds = Number(ptzStepSeconds);
     if (!active || !camera) {
+      clearPtzInputTimers(this);
       this._active = false;
       this._ptzMode = false;
+      this._ptzFocusMode = false;
       this._presetBarOpen = false;
       this._hudFocusMode = false;
       this._heldPtzKey = null;
@@ -228,7 +244,10 @@ export class AliceCameraFullscreen extends BaseLightElement {
       this.teardown();
       return;
     }
-    if (this._ptzQuality.syncCamera(camera)) this._ptzMode = false;
+    if (this._ptzQuality.syncCamera(camera)) {
+      this._ptzMode = false;
+      this._ptzFocusMode = false;
+    }
     this._active = true;
     this._cam = camera;
     this._state = roomState || {};
@@ -247,19 +266,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._ptzQuality.syncQualityBadge(this._qualityEl, cam, quality);
     this._castTvBtnEl.classList.toggle("hidden", this._isTvSession);
 
-    const isPtz = Boolean(cam.ptz && cam.ptz.is_ptz);
-    const hasPresets = Boolean(cam.ptz && cam.ptz.presets && cam.ptz.presets.length > 0);
-    const hasZoom = Boolean(isPtz && cam.ptz.has_zoom);
-    if (!isPtz) this._ptzMode = false;
-    this._ptzBtnEl.classList.toggle("hidden", !isPtz);
-    this._ptzBtnEl.classList.toggle("active", isPtz && this._ptzMode);
-    this._presetsBtnEl.classList.toggle("hidden", !hasPresets);
-    this._presetsBtnEl.classList.toggle("active", hasPresets && this._presetBarOpen);
-    this._zoomInHudBtn.classList.toggle("hidden", !hasZoom);
-    this._zoomOutHudBtn.classList.toggle("hidden", !hasZoom);
-    this._homeBtnEl.classList.toggle("hidden", !isPtz);
-    this._ptzCrosshair.classList.toggle("hidden", !(isPtz && this._ptzMode));
-    this._zoomGroupEl.classList.toggle("hidden", !(isPtz && this._ptzMode && hasZoom));
+    const { isPtz } = syncFullscreenPtzUi(this, cam);
 
     if (cam.last_plate) {
       this._plateBadgeEl.textContent = cam.last_plate;
@@ -281,14 +288,6 @@ export class AliceCameraFullscreen extends BaseLightElement {
       this._returnAnchor = null;
       this._holdReturnBtn.classList.add("hidden");
     }
-
-    this._hintsEl.textContent = this._ptzMode
-      ? "Стрелки: Поворот · Ch+/Ch-: Зум · 1-9: Пресет · 0: Дом · OK/Back: Выйти из PTZ"
-      : this._hudFocusMode
-      ? "◀/▶: Панель (Качество/Пресеты/PTZ/Зум/Дом) · OK: Нажать · ▼/Back: Скрыть"
-      : isPtz
-      ? "◀/▶: Камеры · ▲: Панель и качество · ▼: Пресеты · OK: Режим PTZ · Back: Сетка"
-      : "◀/▶: Камеры · ▲: Панель и качество · Back: Сетка";
 
     this._syncHudFocus();
     this._renderPresetBar(cam);
@@ -319,6 +318,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
   _clearPtzHighlights() {
     Object.values(this._ptzArrows || {}).forEach((node) => node && node.classList.remove("active"));
     Object.values(this._zoomButtons || {}).forEach((node) => node && node.classList.remove("active"));
+    if (this._focusToggleBtn) this._focusToggleBtn.classList.remove("active");
   }
 
   _renderPresetBar(cam) {
@@ -371,9 +371,20 @@ export class AliceCameraFullscreen extends BaseLightElement {
     }
   }
 
+  dimHud() {
+    if (!this._hudEl) return;
+    clearTimeout(this._hudFadeTimer);
+    clearTimeout(this._hudFocusIdleTimer);
+    this._hudFocusMode = false;
+    this._syncHudFocus();
+    this._hudEl.classList.add("dimmed");
+  }
+
   teardown() {
+    clearPtzInputTimers(this);
     this.clearTimers();
     this._ptzQuality.clearTimers();
+    this._ptzFocusMode = false;
     this._heldPtzKey = null;
     this._ptzHoldExtended = false;
     this._clearPtzHighlights();

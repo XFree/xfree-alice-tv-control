@@ -96,6 +96,7 @@
           "cameras_access_token": "Access token (optional for external access)",
           "cameras_default_area": "Default room (area_id)",
           "cameras_ptz_step_seconds": "PTZ step duration (sec, remote & voice)",
+          "cameras_ptz_zoom_scaling": "Adaptive PTZ step by zoom level",
           "cameras_fullscreen_quality": "Default fullscreen stream quality",
           "cameras_grid_mode": "Camera grid mode",
           "cameras_grid_layout": "Grid size preset (paginated)",

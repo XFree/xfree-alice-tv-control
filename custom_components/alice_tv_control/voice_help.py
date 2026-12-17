@@ -11,6 +11,7 @@ import yaml
 from .cameras import CameraIntentScenario, CameraRecord, build_camera_intent_scenarios
 from .const import (
     CAM_ACT_CLOSE,
+    CAM_ACT_HELP,
     CAM_ACT_NEXT,
     CAM_ACT_PREV,
     CAM_ACT_PTZ_HOME,
@@ -382,6 +383,10 @@ def _build_cameras_category(
                 ptz_phrases.append(preset_sc[-1].primary)
         if ptz_phrases:
             items.append(VoiceHelpItem(label="Поворот PTZ и пресеты", phrases=tuple(ptz_phrases[:8])))
+
+    help_phrases = [sc.primary for sc in by_action.get(CAM_ACT_HELP, [])]
+    if help_phrases:
+        items.append(VoiceHelpItem(label="Голосовая справка по камерам", phrases=tuple(help_phrases)))
 
     cam_list_str = ", ".join(cam_names[:5]) + (" и другие" if len(cam_names) > 5 else "")
     ptz_hint = "; на поворотных — Камеру влево, вправо, вверх, вниз, Приблизь, Камеру домой, Слежение и Пресет 1–4" if has_ptz else ""

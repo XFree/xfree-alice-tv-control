@@ -541,6 +541,121 @@ def test_fullscreen_css_overlay_stacking_context() -> None:
     assert z_hud > z_ptz, f".fs-hud ({z_hud}) must stack above .ptz-crosshair ({z_ptz})"
 
 
+def test_fullscreen_tap_hud_wake_and_dimmed_pointer_events() -> None:
+    fe_dir = (
+        Path(__file__).resolve().parents[1]
+        / "custom_components"
+        / "alice_tv_control"
+        / "frontend"
+    )
+    css = (fe_dir / "tv_cameras.css").read_text(encoding="utf-8")
+    fs_js = (fe_dir / "components" / "camera-fullscreen.js").read_text(encoding="utf-8")
+    ctrl_js = (fe_dir / "components" / "camera-fullscreen-controls.js").read_text(encoding="utf-8")
+
+    assert re.search(
+        r"\.fs-hud\.dimmed\s+\.fs-hud-top[\s\S]*?\.fs-hud\.dimmed\s+\.fs-title-group[\s\S]*?\.fs-hud\.dimmed\s+\.fs-status-group[\s\S]*?\{[^}]*pointer-events:\s*none\s*;",
+        css,
+    ), ".fs-hud.dimmed HUD containers must release pointer-events so video taps reach .video-stage"
+    assert "bindFullscreenInteractions(" in fs_js
+    assert "dimHud(" in fs_js
+    assert 'host.listen(stageEl, "click"' in ctrl_js
+    assert 'hudEl.classList.contains("dimmed")' in ctrl_js
+    assert "host.wakeHud()" in ctrl_js
+
+
+def test_badge_order_circular_dot_and_external_fmp4_streaming() -> None:
+    comp_dir = Path(__file__).resolve().parents[1] / "custom_components" / "alice_tv_control"
+    fe_dir = comp_dir / "frontend"
+
+    prim_js = (fe_dir / "ui" / "primitives.js").read_text(encoding="utf-8")
+    i_plate = prim_js.index("badge-plate")
+    i_person = prim_js.index("badge-person")
+    i_ptz = prim_js.index("badge-ptz")
+    i_live = prim_js.index("badge-live")
+    assert i_plate < i_person < i_ptz < i_live, "Dynamic badges must sit left of PTZ and rightmost LIVE dot"
+
+    css = (fe_dir / "tv_cameras.css").read_text(encoding="utf-8")
+    m = re.search(r'html\[data-device="tablet"\]\s+\.cam-card\.mosaic-card\s+\.badge-live\s*\{([^}]*)\}', css)
+    assert m, "Missing compact tablet mosaic .badge-live rule"
+    rule = m.group(1)
+    assert re.search(r"letter-spacing:\s*0\s*;", rule)
+    assert re.search(r"width:\s*14px\s*;", rule)
+    assert re.search(r"height:\s*14px\s*;", rule)
+
+    views_py = (comp_dir / "camera_views.py").read_text(encoding="utf-8")
+    assert '"isExternal":' in views_py
+    assert '"X-Accel-Buffering": "no"' in views_py
+
+    mosaic_js = (fe_dir / "components" / "grid-mosaic-layer.js").read_text(encoding="utf-8")
+    assert "this._preferMp4" in mosaic_js
+    assert "this._startMp4(gen, streamName)" in mosaic_js
+
+    fs_stream_js = (fe_dir / "components" / "fullscreen-stream.js").read_text(encoding="utf-8")
+    assert "this._preferMp4" in fs_stream_js
+    assert 'this._activateTransport("MP4"' in fs_stream_js
+
+
+def test_backend_transport_plan_and_external_webrtc_detection() -> None:
+    assert cameras.has_external_webrtc_candidates(None) is False
+    assert cameras.has_external_webrtc_candidates(["192.168.31.140:8557"]) is False
+    assert cameras.has_external_webrtc_candidates(["192.168.31.140:8555", "stun:8555"]) is True
+    assert cameras.has_external_webrtc_candidates(["turn:example.com:3478"]) is True
+    assert cameras.has_external_webrtc_candidates(["8.8.8.8:8555"]) is True
+    assert cameras.has_external_webrtc_candidates(["cam.example.com:8555"]) is True
+
+    assert cameras.build_transport_plan(
+        is_external=False, frigate_external_webrtc=False, mosaic_external_webrtc=False
+    ) == {"camera": ["webrtc", "mp4"], "mosaic": ["webrtc", "mp4"]}
+
+    assert cameras.build_transport_plan(
+        is_external=True, frigate_external_webrtc=True, mosaic_external_webrtc=False
+    ) == {"camera": ["webrtc", "mp4"], "mosaic": ["mp4", "webrtc"]}
+
+    assert cameras.build_transport_plan(
+        is_external=True, frigate_external_webrtc=True, mosaic_external_webrtc=True
+    ) == {"camera": ["webrtc", "mp4"], "mosaic": ["webrtc", "mp4"]}
+
+    assert cameras.build_transport_plan(
+        is_external=True, frigate_external_webrtc=False, mosaic_external_webrtc=False
+    ) == {"camera": ["mp4", "webrtc"], "mosaic": ["mp4", "webrtc"]}
+
+    comp_dir = Path(__file__).resolve().parents[1] / "custom_components" / "alice_tv_control"
+    views_py = (comp_dir / "camera_views.py").read_text(encoding="utf-8")
+    assert '"transports": mgr.get_transport_plan(is_external=is_external)' in views_py
+    assert "is_external=_is_external_request(request)" in views_py
+
+    fe_dir = comp_dir / "frontend"
+    vp_js = (fe_dir / "core" / "view-profile.js").read_text(encoding="utf-8")
+    assert 'return cameraPreferMp4 ? "snapshots" : "webrtc"' in vp_js
+    app_js = (fe_dir / "app.js").read_text(encoding="utf-8")
+    assert "this._boot.transports" in app_js
+    assert "this._mosaicPreferMp4" in app_js
+    assert "this._cameraPreferMp4" in app_js
+
+
+def test_viewport_tile_optimal_stream_and_settings_help() -> None:
+    comp_dir = Path(__file__).resolve().parents[1] / "custom_components" / "alice_tv_control"
+    fe_dir = comp_dir / "frontend" / "components"
+
+    tile_js = (fe_dir / "grid-tile-layer.js").read_text(encoding="utf-8")
+    assert "IntersectionObserver" in tile_js
+    assert 'PREWARM_MARGIN = "240px 0px"' in tile_js
+    assert "OFFSCREEN_GRACE_MS = 14000" in tile_js
+    assert "_startOptimalStream(" in tile_js
+    assert "_attachMp4(" in tile_js
+    assert "_parkTile(" in tile_js
+    assert "tile.visible" in tile_js
+
+    mgr_py = (comp_dir / "camera_manager.py").read_text(encoding="utf-8")
+    assert '"transport_info":' in mgr_py
+
+    settings_js = (fe_dir / "camera-settings.js").read_text(encoding="utf-8")
+    assert '["help", "Справка"]' in settings_js
+    rows_js = (fe_dir / "camera-settings-rows.js").read_text(encoding="utf-8")
+    assert "Алгоритм подбора оптимального потока" in rows_js
+    assert "fallback" not in rows_js.lower()
+
+
 def test_normalize_session_id_and_room_state_serialization() -> None:
     assert cameras.normalize_session_id(None, area_id="gostinaia") == "tv:gostinaia"
     assert cameras.normalize_session_id("  ", area_id="spalnia") == "tv:spalnia"
@@ -939,6 +1054,169 @@ def test_ptz_list_presets_voice_command_and_reply() -> None:
 
     plain_reply = cameras.format_camera_presets_reply(plain_cam)
     assert plain_reply == "На камере Аквариум предустановок нет"
+
+
+def test_camera_contextual_voice_help_single_and_overview() -> None:
+    cm, asyncio = _load_camera_manager()
+    ptz_cam = cameras.CameraRecord(
+        camera_id="camera_street_pole",
+        entity_id="camera.camera_street_pole",
+        name="Столб (улица)",
+        enabled=True,
+        main_stream="camera_street_pole",
+        sub_stream="camera_street_pole_sub",
+        ptz=cameras.CameraPtzInfo(
+            has_pt=True,
+            has_zoom=True,
+            home_preset="preset002",
+            auto_return_seconds=180,
+            track_on_preset="preset080",
+            presets=(
+                cameras.PtzPresetSpec(id="preset002", label="Дом", role="home"),
+                cameras.PtzPresetSpec(id="preset071", label="Ворота"),
+            ),
+        ),
+    )
+    fixed_cam = cameras.CameraRecord(
+        camera_id="camera_aquarium",
+        entity_id="camera.camera_aquarium",
+        name="Аквариум",
+        enabled=True,
+        main_stream="camera_aquarium",
+        sub_stream="camera_aquarium",
+        ptz=cameras.CameraPtzInfo(),
+    )
+
+    assert const.CAM_ACT_HELP in const.ALL_CAMERA_ACTIONS
+    scenarios = cameras.build_camera_intent_scenarios([ptz_cam, fixed_cam])
+    for phrase in ("Расскажи про камеру", "Справка по камере", "Что умеет эта камера"):
+        cmd = cameras.match_camera_voice_command(phrase, scenarios)
+        assert cmd is not None and cmd.action == const.CAM_ACT_HELP and cmd.argument == "camera"
+    for phrase in ("Расскажи про камеры", "Справка по камерам", "Какие камеры есть"):
+        cmd = cameras.match_camera_voice_command(phrase, scenarios)
+        assert cmd is not None and cmd.action == const.CAM_ACT_HELP and cmd.argument == "cameras"
+
+    for sc in scenarios:
+        assert 1 + len(sc.extra) <= 4
+
+    single_ptz = cameras.format_camera_help_reply(
+        cameras=[ptz_cam, fixed_cam],
+        active_camera=ptz_cam,
+        mode="fullscreen",
+        quality="main",
+        scope="camera",
+    )
+    assert "Камера Столб (улица): поворотная с зумом" in single_ptz
+    assert "качество высокое" in single_ptz
+    assert "автовозврат домой через 3 мин" in single_ptz
+    assert "Приблизь" in single_ptz and "Камеру домой" in single_ptz and "Включи слежение" in single_ptz
+
+    single_fixed = cameras.format_camera_help_reply(
+        cameras=[ptz_cam, fixed_cam],
+        active_camera=fixed_cam,
+        mode="fullscreen",
+        quality="sub",
+        scope="camera",
+    )
+    assert "Камера Аквариум: фиксированная" in single_fixed
+    assert "качество низкое" in single_fixed
+    assert "Следующая камера" in single_fixed
+
+    grid_fallback = cameras.format_camera_help_reply(
+        cameras=[ptz_cam, fixed_cam],
+        active_camera=None,
+        mode="grid",
+        scope="camera",
+    )
+    assert "Всего камер: 2 — Столб (улица), Аквариум" in grid_fallback
+    assert "Поворотных: 1" in grid_fallback
+
+    overview_from_fs = cameras.format_camera_help_reply(
+        cameras=[ptz_cam, fixed_cam],
+        active_camera=ptz_cam,
+        mode="fullscreen",
+        scope="cameras",
+    )
+    assert overview_from_fs.startswith("Сейчас открыта камера Столб (улица). Всего камер: 2")
+
+    async def _run() -> None:
+        spoken: list[tuple[str | None, str]] = []
+
+        class _FakeStates:
+            @staticmethod
+            def get(_eid):
+                return None
+
+        class _FakeHass:
+            states = _FakeStates()
+            config = types.SimpleNamespace(path=lambda p: f"/tmp/{p}")
+
+            def async_create_background_task(self, coro, *, name: str):
+                return asyncio.create_task(coro)
+
+            def async_create_task(self, coro):
+                return asyncio.create_task(coro)
+
+        async def _noop(*_a, **_kw):
+            return None
+
+        async def _announce(_hass, speaker, msg):
+            spoken.append((speaker, msg))
+
+        entry = types.SimpleNamespace(
+            options={
+                const.CONF_CAMERAS_ENABLED: True,
+                const.CONF_CAMERAS_VOICE_RESPONSES: True,
+            }
+        )
+        mgr = cm.AliceCameraManager(
+            _FakeHass(),
+            entry,
+            wake_fn=_noop,
+            announce_fn=_announce,
+            manual_bindings_fn=lambda *_a: {},
+        )
+        cm.discover_room_media = lambda _hass: {}
+        mgr._cameras = [ptz_cam, fixed_cam]
+        mgr._all_cameras = [ptz_cam, fixed_cam]
+
+        # Grid overview
+        res_grid = await mgr.async_execute_action(
+            action=const.CAM_ACT_HELP,
+            area_id="gostinaia",
+            argument="camera",
+            speaker_entity_id="media_player.yandex_station",
+            from_voice=True,
+        )
+        assert "Всего камер: 2" in res_grid["reply"]
+
+        # Switch room TV to fullscreen PTZ camera, then ask about camera vs cameras
+        st = mgr.get_session_state("tv:gostinaia", "gostinaia")
+        st.mode = "fullscreen"
+        st.active_camera = "camera_street_pole"
+        res_single = await mgr.async_execute_action(
+            action=const.CAM_ACT_HELP,
+            area_id="gostinaia",
+            argument="camera",
+            speaker_entity_id="media_player.yandex_station",
+            from_voice=True,
+        )
+        assert "Камера Столб (улица): поворотная с зумом" in res_single["reply"]
+
+        res_all = await mgr.async_execute_action(
+            action=const.CAM_ACT_HELP,
+            area_id="gostinaia",
+            argument="cameras",
+            speaker_entity_id="media_player.yandex_station",
+            from_voice=True,
+        )
+        assert "Сейчас открыта камера Столб (улица)" in res_all["reply"]
+
+        await asyncio.sleep(0.02)
+        assert len(spoken) == 3
+        await mgr.async_stop()
+
+    asyncio.run(_run())
 
 
 def test_ptz_dispatch_non_blocking_supersedes_slow_move_and_cleans_up() -> None:

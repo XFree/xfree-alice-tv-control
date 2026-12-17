@@ -14,6 +14,7 @@ from urllib.parse import urlencode, urlsplit
 
 from .const import (
     CAM_ACT_CLOSE,
+    CAM_ACT_HELP,
     CAM_ACT_NEXT,
     CAM_ACT_PREV,
     CAM_ACT_PTZ_HOME,
@@ -23,6 +24,7 @@ from .const import (
     CAM_ACT_PTZ_TRACK_OFF,
     CAM_ACT_PTZ_TRACK_ON,
     CAM_ACT_PTZ_ZOOM,
+    CAM_ACT_PTZ_FOCUS,
     CAM_ACT_SELECT_CAMERA,
     CAM_ACT_SHOW_GRID,
     CONF_CAMERAS_ALIASES,
@@ -38,6 +40,7 @@ from .const import (
     CONF_CAMERAS_MAX_LIVE_STREAMS,
     CONF_CAMERAS_PTZ_CONFIG,
     CONF_CAMERAS_PTZ_STEP_SECONDS,
+    CONF_CAMERAS_PTZ_ZOOM_SCALING,
     CONF_CAMERAS_SIDEBAR_PANEL,
     CONF_CAMERAS_VOICE_RESPONSES,
     DANGEROUS_ASECAM_PRESETS,
@@ -53,7 +56,7 @@ from .const import (
     VALID_GRID_LAYOUTS,
     VALID_GRID_POLICIES,
 )
-from .pairing import has_proxy_headers
+from .pairing import has_proxy_headers, is_private_lan_ip
 from .router import normalize_phrase
 from .templates import MAX_YANDEX_PHRASES_PER_SCENARIO
 
@@ -161,6 +164,7 @@ class CameraPtzInfo:
     auto_return_seconds: int = 0
     track_on_preset: str | None = None
     track_off_preset: str | None = None
+    autofocus_preset: str | None = None
     presets: tuple[PtzPresetSpec, ...] = ()
 
     @property
@@ -178,6 +182,7 @@ class CameraPtzInfo:
             "auto_return_seconds": self.auto_return_seconds,
             "track_on_preset": self.track_on_preset,
             "track_off_preset": self.track_off_preset,
+            "autofocus_preset": self.autofocus_preset,
             "presets": [p.to_dict() for p in self.presets],
         }
 
@@ -447,6 +452,18 @@ def _build_ptz_info(
     if not track_off:
         track_off = next((s.id for s in mapped_specs if s.role == "track_off"), None)
 
+    autofocus_preset = (
+        str(cam_override.get("autofocus_preset")).strip()
+        if cam_override and cam_override.get("autofocus_preset")
+        else None
+    )
+    if not autofocus_preset:
+        autofocus_preset = next(
+            (s.id for s in mapped_specs if s.role == "autofocus"), None
+        )
+    if autofocus_preset and autofocus_preset.casefold() in DANGEROUS_ASECAM_PRESETS:
+        autofocus_preset = None
+
     try:
         auto_return = max(0, int(cam_override.get("auto_return_seconds") or 0))
     except (TypeError, ValueError):
@@ -461,6 +478,7 @@ def _build_ptz_info(
         auto_return_seconds=auto_return,
         track_on_preset=track_on,
         track_off_preset=track_off,
+        autofocus_preset=autofocus_preset,
         presets=tuple(mapped_specs),
     )
 
@@ -685,6 +703,22 @@ def build_camera_intent_scenarios(
                 "Список пресетов камеры",
             ),
         ),
+        (
+            CameraVoiceCommand(action=CAM_ACT_HELP, argument="camera"),
+            (
+                "Расскажи про камеру",
+                "Справка по камере",
+                "Что умеет эта камера",
+            ),
+        ),
+        (
+            CameraVoiceCommand(action=CAM_ACT_HELP, argument="cameras"),
+            (
+                "Расскажи про камеры",
+                "Справка по камерам",
+                "Какие камеры есть",
+            ),
+        ),
     ]
 
     for idx, (word, ord_word) in _RU_NUMBERS.items():
@@ -805,6 +839,10 @@ def format_camera_voice_reply(
         return f"Поворачиваю {dir_map.get(argument or '', 'камеру')}"
     if action == CAM_ACT_PTZ_ZOOM:
         return "Приближаю" if argument == "in" else "Отдаляю"
+    if action == CAM_ACT_PTZ_FOCUS:
+        if (argument or "").strip().lower() in ("auto", "af", "autofocus"):
+            return "Включаю автофокус"
+        return "Фокус ближе" if argument == "in" else "Фокус дальше"
     if action == CAM_ACT_PTZ_HOME:
         return "Возвращаю камеру домой"
     if action == CAM_ACT_PTZ_TRACK_ON:
@@ -844,6 +882,71 @@ def format_camera_presets_reply(cam: CameraRecord) -> str:
     if len(cam.ptz.presets) > 4:
         text += f". Всего на экране {len(cam.ptz.presets)} пресетов"
     return text + "."
+
+
+def format_camera_help_reply(
+    *,
+    cameras: Sequence[CameraRecord],
+    active_camera: CameraRecord | None = None,
+    mode: str = "grid",
+    quality: str = "main",
+    scope: str = "auto",
+) -> str:
+    """Build concise Russian TTS help for single-camera mode or multi-camera overview."""
+    eff_scope = (scope or "auto").strip().lower()
+    if eff_scope not in ("cameras", "overview") and mode == "fullscreen" and active_camera is not None:
+        cam = active_camera
+        if cam.ptz.has_pt and cam.ptz.has_zoom:
+            kind = "поворотная с зумом"
+        elif cam.ptz.is_ptz:
+            kind = "поворотная"
+        else:
+            kind = "фиксированная"
+
+        q_label = "низкое" if str(quality).lower() == "sub" else "высокое"
+        details: list[str] = [f"Камера {cam.name}: {kind}", f"качество {q_label}"]
+        if cam.ptz.presets:
+            sample = ", ".join(p.label for p in cam.ptz.presets[:3])
+            suffix = " и другие" if len(cam.ptz.presets) > 3 else ""
+            details.append(f"пресетов {len(cam.ptz.presets)} ({sample}{suffix})")
+        if cam.ptz.auto_return_seconds > 0:
+            sec = cam.ptz.auto_return_seconds
+            ret_str = f"{sec // 60} мин" if sec % 60 == 0 else f"{sec} сек"
+            details.append(f"автовозврат домой через {ret_str}")
+
+        if cam.ptz.is_ptz:
+            cmds = ["Камеру влево", "вправо", "вверх", "вниз"]
+            if cam.ptz.has_zoom:
+                cmds.append("Приблизь")
+            if cam.ptz.home_preset:
+                cmds.append("Камеру домой")
+            if cam.ptz.track_on_preset:
+                cmds.append("Включи слежение")
+            if cam.ptz.presets:
+                cmds.append(f"Пресет 1–{len(cam.ptz.presets)} или Предустановки на камере")
+            hint = f"Голосом: {', '.join(cmds)}."
+        else:
+            hint = "Голосом: Следующая камера, Предыдущая камера, Покажи камеры или Закрой камеры."
+        return f"{', '.join(details)}. {hint}"
+
+    enabled = [c for c in cameras if c.enabled]
+    if not enabled:
+        return "Активных камер сейчас нет."
+
+    names = [c.name for c in enabled]
+    ptz_cnt = sum(1 for c in enabled if c.ptz.is_ptz)
+    head = (
+        f"Сейчас открыта камера {active_camera.name}. "
+        if mode == "fullscreen" and active_camera is not None
+        else ""
+    )
+    list_str = ", ".join(names[:5]) + (f" и ещё {len(names) - 5}" if len(names) > 5 else "")
+    ptz_part = f". Поворотных: {ptz_cnt}." if ptz_cnt else "."
+    return (
+        f"{head}Всего камер: {len(enabled)} — {list_str}{ptz_part} "
+        "Скажите «Покажи» и название камеры, «Покажи камеры», «Следующая камера» или «Закрой камеры». "
+        "Внутри камеры скажите «Расскажи про камеру»."
+    )
 
 
 def is_authorized_request(
@@ -1107,6 +1210,8 @@ def merge_settings_into_options(
                 )
             except (TypeError, ValueError):
                 pass
+        if "ptz_zoom_scaling" in general:
+            opts[CONF_CAMERAS_PTZ_ZOOM_SCALING] = bool(general["ptz_zoom_scaling"])
         if "default_area" in general:
             opts[CONF_CAMERAS_DEFAULT_AREA] = str(general.get("default_area") or "").strip()
 
@@ -1190,6 +1295,43 @@ def merge_settings_into_options(
         opts[CONF_CAMERAS_PTZ_CONFIG] = ptz_cfg
 
     return opts
+
+
+def has_external_webrtc_candidates(candidates: Any) -> bool:
+    """Return True when go2rtc WebRTC candidates include STUN/TURN or a public/external host."""
+    if not isinstance(candidates, (list, tuple)):
+        return False
+    for item in candidates:
+        raw = str(item or "").strip()
+        if not raw:
+            continue
+        low = raw.lower()
+        if low.startswith(("stun:", "turn:", "turns:")):
+            return True
+        if raw.startswith("[") and "]" in raw:
+            host = raw[1 : raw.index("]")].strip()
+        elif raw.count(":") == 1:
+            host = raw.split(":", 1)[0].strip()
+        else:
+            host = raw.strip()
+        if host and not is_private_lan_ip(host):
+            return True
+    return False
+
+
+def build_transport_plan(
+    *,
+    is_external: bool,
+    frigate_external_webrtc: bool,
+    mosaic_external_webrtc: bool,
+) -> dict[str, list[str]]:
+    """Return ordered transport preferences for single-camera and mosaic streams."""
+    if not is_external:
+        return {"camera": ["webrtc", "mp4"], "mosaic": ["webrtc", "mp4"]}
+    return {
+        "camera": ["webrtc", "mp4"] if frigate_external_webrtc else ["mp4", "webrtc"],
+        "mosaic": ["webrtc", "mp4"] if mosaic_external_webrtc else ["mp4", "webrtc"],
+    }
 
 
 def render_qr_svg(text: str) -> bytes | None:

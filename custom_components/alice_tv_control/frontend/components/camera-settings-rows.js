@@ -157,6 +157,15 @@ function buildGeneralRows(g, ctx = {}) {
       setValue: (v) => {
         g.ptz_step_seconds = v;
       },
+    }),
+    optionRow({
+      label: "Адаптивный шаг PTZ при зуме",
+      desc: "Плавно снижает скорость и шаг поворота пропорционально приближению",
+      options: BOOL_OPTIONS,
+      getValue: () => g.ptz_zoom_scaling !== false,
+      setValue: (v) => {
+        g.ptz_zoom_scaling = Boolean(v);
+      },
     })
   );
   return rows;
@@ -285,12 +294,68 @@ function buildAppRows(data, ctx) {
   ];
 }
 
+function buildTransportHelpRows(ti) {
+  if (!ti || typeof ti !== "object") return [];
+  const tr = ti.transports || {};
+  const fmtChain = (arr) =>
+    (Array.isArray(arr) ? arr : ["webrtc", "mp4"])
+      .map((x) => (x === "mp4" ? "fMP4" : "WebRTC"))
+      .concat(["Фото"])
+      .join(" → ");
+  const cands = Array.isArray(ti.frigate_webrtc_candidates) && ti.frigate_webrtc_candidates.length
+    ? ti.frigate_webrtc_candidates.join(", ")
+    : "не заданы";
+  const mosaicModeMap = {
+    frigate_go2rtc: "через Frigate go2rtc (порт 8555)",
+    embedded_stun: "встроенный STUN (порт 8557)",
+    external_ip: "внешний IP мозаики",
+    lan_only: "только LAN (по LTE — 1 поток fMP4)",
+  };
+  return [
+    { type: "group", label: "Алгоритм подбора оптимального потока" },
+    {
+      label: "Текущее подключение",
+      desc: "Определяется автоматически по заголовкам прокси и IP клиента",
+      value: () => (ti.is_external ? "Внешняя сеть (LTE / Proxy)" : "Локальная сеть (LAN)"),
+    },
+    {
+      label: "Камеры Frigate (портрет и полный экран)",
+      desc: `Внешний WebRTC: ${ti.frigate_external_webrtc ? "да" : "нет"} · candidates: ${cands}`,
+      value: () => fmtChain(tr.camera),
+    },
+    {
+      label: "GPU Мозаика (альбомная сетка)",
+      desc: `Режим WebRTC: ${mosaicModeMap[ti.mosaic_webrtc_mode] || ti.mosaic_webrtc_mode || "только LAN"}`,
+      value: () => fmtChain(tr.mosaic),
+    },
+    {
+      label: "Как включить внешний WebRTC",
+      desc: "Frigate: задайте go2rtc.webrtc.candidates (например stun:8555) и пробросьте порт 8555. Mosaic Proxy: включите frigate_webrtc_relay (без новых портов через Frigate) или webrtc_stun + порт 8557. Без этого по LTE идёт общий поток fMP4.",
+      value: () => "Схема",
+    },
+  ];
+}
+
+const PTZ_HELP_ITEMS = [
+  ["Вход и выход из PTZ", "На полном экране PTZ-камеры", "OK / Back"],
+  ["Поворот камеры", "Короткое нажатие — шаг, удержание — плавно", "▲ ▼ ◀ ▶"],
+  ["Зум или ручной фокус", "Серые кнопки вверх/вниз на пульте Ugoos", "CH+ / CH-"],
+  ["Переключить Зум ↔ Фокус", "Для камер с поддержкой ONVIF-фокуса (столб)", "⏯ / Жёлтая"],
+  ["Удержание автовозврата", "Короткое — пауза/возобновление; долгое — настройки APK", "Menu (≡)"],
+  ["Пресеты и возврат домой", "▼ вне PTZ — список; 1–9 — пресет, 0 — дом", "▼ / 1–9 / 0"],
+];
+
 function buildHelpRows(data) {
+  const ptzRows = [
+    { type: "group", label: "Управление PTZ с пульта" },
+    ...PTZ_HELP_ITEMS.map(([label, desc, key]) => ({ label, desc, value: () => key })),
+  ];
+  const rows = [...ptzRows, ...buildTransportHelpRows(data.transport_info)];
   const cats = Array.isArray(data.voice_help) ? data.voice_help : [];
   if (!cats.length) {
-    return [{ type: "group", label: "Справочник голосовых команд пока пуст" }];
+    if (!rows.length) rows.push({ type: "group", label: "Справочник голосовых команд пока пуст" });
+    return rows;
   }
-  const rows = [];
   cats.forEach((cat) => {
     rows.push({ type: "group", label: cat.title || cat.id });
     const items = Array.isArray(cat.items) ? cat.items : [];

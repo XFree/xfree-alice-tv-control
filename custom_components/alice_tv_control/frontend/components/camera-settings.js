@@ -7,7 +7,7 @@ const TABS = [
   ["general", "Общие"],
   ["cameras", "Камеры и потоки"],
   ["app", "ТВ и Алиса"],
-  ["help", "Команды Алисы"],
+  ["help", "Справка"],
 ];
 
 export class AliceCameraSettings extends BaseLightElement {

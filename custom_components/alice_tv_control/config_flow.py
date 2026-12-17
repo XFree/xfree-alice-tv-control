@@ -33,6 +33,7 @@ from .const import (
     CONF_CAMERAS_PAIRED_DEVICES,
     CONF_CAMERAS_PTZ_CONFIG,
     CONF_CAMERAS_PTZ_STEP_SECONDS,
+    CONF_CAMERAS_PTZ_ZOOM_SCALING,
     CONF_CAMERAS_SIDEBAR_PANEL,
     CONF_CAMERAS_VOICE_RESPONSES,
     CONF_CLOUD_SEEK_DELAY,
@@ -68,6 +69,7 @@ from .const import (
     DEFAULT_CAMERAS_MOSAIC_URL,
     DEFAULT_CAMERA_PTZ_CONFIG,
     DEFAULT_CAMERAS_PTZ_STEP_SECONDS,
+    DEFAULT_CAMERAS_PTZ_ZOOM_SCALING,
     DEFAULT_CAMERAS_SIDEBAR_PANEL,
     DEFAULT_CAMERAS_VOICE_RESPONSES,
     DEFAULT_CAMERA_ALIASES,
@@ -720,6 +722,9 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                         CONF_CAMERAS_PTZ_STEP_SECONDS: float(
                             user_input[CONF_CAMERAS_PTZ_STEP_SECONDS]
                         ),
+                        CONF_CAMERAS_PTZ_ZOOM_SCALING: bool(
+                            user_input[CONF_CAMERAS_PTZ_ZOOM_SCALING]
+                        ),
                         CONF_CAMERAS_FULLSCREEN_QUALITY: str(
                             user_input[CONF_CAMERAS_FULLSCREEN_QUALITY]
                         ),
@@ -810,6 +815,14 @@ class AliceTVControlOptionsFlow(config_entries.OptionsFlow):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
+                vol.Required(
+                    CONF_CAMERAS_PTZ_ZOOM_SCALING,
+                    default=bool(
+                        opts.get(
+                            CONF_CAMERAS_PTZ_ZOOM_SCALING, DEFAULT_CAMERAS_PTZ_ZOOM_SCALING
+                        )
+                    ),
+                ): bool,
                 vol.Required(
                     CONF_CAMERAS_FULLSCREEN_QUALITY,
                     default=opts.get(
