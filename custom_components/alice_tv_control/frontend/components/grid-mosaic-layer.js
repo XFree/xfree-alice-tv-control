@@ -1,4 +1,4 @@
-import { connectWebRtcStream, readInboundVideoFps, releaseVideoElement } from "../core/media.js";
+import { connectWebRtcStream, createPlaybackWatchdog, readInboundVideoFps, releaseVideoElement } from "../core/media.js";
 import { el } from "../ui/primitives.js";
 import { sliceCamerasForPage } from "./grid-tile-layer.js";
 
@@ -6,13 +6,14 @@ import { sliceCamerasForPage } from "./grid-tile-layer.js";
  * Grid image layer powered by the NVR 1-stream hardware/GPU mosaic service.
  */
 export class GpuMosaicLayer {
-  constructor({ urlBuilder, sendWebRtcOffer, fetchMosaicLayout, onLayout, onStateChange, preferMp4 = false }) {
+  constructor({ urlBuilder, sendWebRtcOffer, fetchMosaicLayout, onLayout, onStateChange, preferMp4 = false, isExternal = false }) {
     this._urlBuilder = urlBuilder;
     this._sendOffer = sendWebRtcOffer;
     this._fetchMosaicLayout = fetchMosaicLayout;
     this._onLayout = onLayout;
     this._onStateChange = onStateChange;
     this._preferMp4 = Boolean(preferMp4);
+    this._isExternal = Boolean(isExternal);
 
     this.videoEl = el("video", {
       class: "mosaic-bg-video",
@@ -38,6 +39,7 @@ export class GpuMosaicLayer {
     this._conn = null;
     this._retryTimer = null;
     this._mp4Timer = null;
+    this._mp4Watchdog = null;
     this._keepaliveTimer = null;
     this._statsTimer = null;
   }
@@ -76,6 +78,10 @@ export class GpuMosaicLayer {
     this._gen += 1;
     clearTimeout(this._retryTimer);
     this._retryTimer = null;
+    if (this._mp4Watchdog) {
+      this._mp4Watchdog.stop();
+      this._mp4Watchdog = null;
+    }
     if (this._conn) {
       this._conn.close();
       this._conn = null;
@@ -177,6 +183,10 @@ export class GpuMosaicLayer {
     clearTimeout(this._mp4Timer);
     this._retryTimer = null;
     this._mp4Timer = null;
+    if (this._mp4Watchdog) {
+      this._mp4Watchdog.stop();
+      this._mp4Watchdog = null;
+    }
     if (this._conn) {
       this._conn.close();
       this._conn = null;
@@ -199,6 +209,7 @@ export class GpuMosaicLayer {
       urlBuilder: this._urlBuilder,
       sendOffer: this._sendOffer,
       timeoutMs: 5500,
+      isExternal: this._isExternal,
       isStale: () => !this._started || gen !== this._gen,
       onReady: () => {
         if (!this._started || gen !== this._gen) return;
@@ -242,6 +253,17 @@ export class GpuMosaicLayer {
       this.offline = false;
       this.transport = "fMP4";
       this._emitState();
+      if (this._mp4Watchdog) this._mp4Watchdog.stop();
+      // Мягкий контроль зависания fMP4-мозаики на внешнем канале
+      this._mp4Watchdog = createPlaybackWatchdog({
+        videoEl: this.videoEl,
+        stallMs: 10000,
+        liveDriftSec: 4.0,
+        getMode: () => "MP4",
+        onStall: () => {
+          if (this._started && gen === this._gen) this._markOffline();
+        },
+      });
     };
     this.videoEl.onerror = () => {
       clearTimeout(this._mp4Timer);
@@ -312,6 +334,10 @@ export class GpuMosaicLayer {
     this._mp4Timer = null;
     this._keepaliveTimer = null;
     this._statsTimer = null;
+    if (this._mp4Watchdog) {
+      this._mp4Watchdog.stop();
+      this._mp4Watchdog = null;
+    }
     if (this._conn) {
       this._conn.close();
       this._conn = null;

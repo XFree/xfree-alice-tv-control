@@ -1,12 +1,13 @@
 import { connectWebRtcStream, createPlaybackWatchdog, releaseVideoElement } from "../core/media.js";
 
-export function startWebRtcSlot({ streamName, videoEl, urlBuilder, sendOffer, profile, isStale, onReady, onFallback }) {
+export function startWebRtcSlot({ streamName, videoEl, urlBuilder, sendOffer, profile, isExternal = false, isStale, onReady, onFallback }) {
   return connectWebRtcStream({
     streamName,
     videoEl,
     urlBuilder,
     sendOffer,
     timeoutMs: profile === "main" ? 8000 : 7000,
+    isExternal,
     isStale,
     onReady,
     onFallback,
@@ -104,14 +105,14 @@ export function startMp4StreamTransport({ videoEl, fallbackImgEl, loadingEl, url
     videoEl.classList.remove("hidden", "stream-staging");
     videoEl.classList.add("stream-active");
     if (loadingEl) loadingEl.classList.add("hidden");
-    watchdog = createPlaybackWatchdog({ videoEl, stallMs: 6500, liveDriftSec: 0.8, getMode: () => "MP4", onStall: fail });
+    watchdog = createPlaybackWatchdog({ videoEl, stallMs: 8500, liveDriftSec: 3.5, getMode: () => "MP4", onStall: fail });
     if (onReady) onReady();
   };
   videoEl.onerror = fail;
   videoEl.play().catch(() => {});
   connectTimer = setTimeout(() => {
     if (!stopped && videoEl.videoWidth === 0) fail();
-  }, 5500);
+  }, 9000);
   return { stop };
 }
 

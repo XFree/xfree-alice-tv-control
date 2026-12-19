@@ -230,7 +230,7 @@ class TvCamerasPageView(HomeAssistantView):
             "= " + json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/"),
             1,
         )
-        ver_suffix = "v=12"
+        ver_suffix = "v=13"
         if token:
             from urllib.parse import quote
             q_tok = quote(token, safe="")
@@ -799,6 +799,124 @@ class TvCamerasWsView(HomeAssistantView):
             await client.ctrl_q.put(payload)
 
         writer_task = asyncio.create_task(_writer())
+        in_flight: set[asyncio.Task[Any]] = set()
+        action_lock = asyncio.Lock()
+        is_external = _is_external_request(request)
+
+        def _spawn(coro: Any) -> None:
+            task = asyncio.create_task(coro)
+            in_flight.add(task)
+
+            def _on_done(done_task: asyncio.Task[Any]) -> None:
+                in_flight.discard(done_task)
+                if done_task.cancelled():
+                    return
+                exc = done_task.exception()
+                if exc is not None:
+                    _LOGGER.debug("alice_tv_control ws task error: %s", exc)
+
+            task.add_done_callback(_on_done)
+
+        async def _handle_action(req_id: Any, data: dict[str, Any]) -> None:
+            act = str(data.get("action") or "").strip()
+            if act not in ALL_CAMERA_ACTIONS:
+                await _send_reply(req_id, ok=False, error="unknown action")
+                return
+            if act in PTZ_CAMERA_ACTIONS and not role_allows(
+                auth.role, DEVICE_ROLE_PTZ
+            ):
+                await _send_reply(
+                    req_id, ok=False, error="forbidden: view-only device"
+                )
+                return
+            act_area = str(data.get("area_id") or aid).strip() or aid
+            async with action_lock:
+                res = await mgr.async_execute_action(
+                    action=act,
+                    area_id=act_area,
+                    session_id=sid,
+                    camera_id=str(data.get("camera_id") or "").strip() or None,
+                    argument=str(data.get("argument") or "").strip() or None,
+                    timed_ptz=bool(data.get("timed", False)),
+                    keep_moving=bool(data.get("keep_moving", False)),
+                    from_voice=False,
+                )
+            await _send_reply(req_id, ok=True, data=res)
+
+        async def _handle_webrtc_offer(req_id: Any, data: dict[str, Any]) -> None:
+            stream = str(data.get("stream") or "").strip()
+            sdp = str(data.get("sdp") or "")
+            if not STREAM_ID_RE.match(stream) or not sdp:
+                await _send_reply(req_id, ok=False, error="invalid offer")
+                return
+            try:
+                status, _ct, raw_ans = await mgr.async_proxy_webrtc_offer(
+                    stream,
+                    sdp.encode("utf-8"),
+                    content_type="application/sdp",
+                    is_external=is_external,
+                )
+                ans_text = raw_ans.decode("utf-8", errors="replace")
+                if status in (200, 201):
+                    try:
+                        parsed = json.loads(ans_text)
+                        if isinstance(parsed, dict) and parsed.get("sdp"):
+                            ans_text = str(parsed["sdp"])
+                    except Exception:  # noqa: BLE001
+                        pass
+                    await _send_reply(req_id, ok=True, data={"sdp": ans_text})
+                else:
+                    await _send_reply(
+                        req_id, ok=False, error=f"webrtc upstream {status}"
+                    )
+            except aiohttp.ClientError as err:
+                await _send_reply(req_id, ok=False, error=str(err))
+
+        async def _handle_get_settings(req_id: Any, data: dict[str, Any]) -> None:
+            q_area = str(data.get("area_id") or aid).strip() or aid
+            payload = await mgr.async_get_settings_payload(
+                q_area, is_external=is_external
+            )
+            await _send_reply(req_id, ok=True, data=payload)
+
+        async def _handle_save_settings(req_id: Any, data: dict[str, Any]) -> None:
+            nonlocal aid
+            if not role_allows(auth.role, DEVICE_ROLE_PTZ):
+                await _send_reply(
+                    req_id, ok=False, error="forbidden: view-only device"
+                )
+                return
+            payload = data.get("payload")
+            if not isinstance(payload, dict):
+                await _send_reply(req_id, ok=False, error="expected object")
+                return
+            s_area = str(
+                (payload.get("general") or {}).get("area_id")
+                or payload.get("area_id")
+                or aid
+            ).strip()
+            res = await mgr.async_update_settings(
+                payload, s_area, session_id=sid
+            )
+            aid = s_area or aid
+            await _send_reply(req_id, ok=True, data=res)
+
+        async def _handle_sync_intents(req_id: Any) -> None:
+            if not role_allows(auth.role, DEVICE_ROLE_ADMIN):
+                await _send_reply(
+                    req_id, ok=False, error="forbidden: admin role required"
+                )
+                return
+            res = await hass.services.async_call(
+                DOMAIN,
+                SERVICE_SYNC_INTENTS,
+                blocking=True,
+                return_response=True,
+            )
+            await _send_reply(
+                req_id, ok=True, data={"ok": True, "result": res}
+            )
+
         try:
             init_payload = mgr.build_state_payload(aid, session_id=sid)
             await ws.send_str(
@@ -826,101 +944,22 @@ class TvCamerasWsView(HomeAssistantView):
                         client, cams if isinstance(cams, list) else []
                     )
                 elif mtype == "action":
-                    act = str(data.get("action") or "").strip()
-                    if act not in ALL_CAMERA_ACTIONS:
-                        await _send_reply(req_id, ok=False, error="unknown action")
-                        continue
-                    if act in PTZ_CAMERA_ACTIONS and not role_allows(
-                        auth.role, DEVICE_ROLE_PTZ
-                    ):
-                        await _send_reply(
-                            req_id, ok=False, error="forbidden: view-only device"
-                        )
-                        continue
-                    act_area = str(data.get("area_id") or aid).strip() or aid
-                    res = await mgr.async_execute_action(
-                        action=act,
-                        area_id=act_area,
-                        session_id=sid,
-                        camera_id=str(data.get("camera_id") or "").strip() or None,
-                        argument=str(data.get("argument") or "").strip() or None,
-                        timed_ptz=bool(data.get("timed", False)),
-                        keep_moving=bool(data.get("keep_moving", False)),
-                        from_voice=False,
-                    )
-                    await _send_reply(req_id, ok=True, data=res)
+                    _spawn(_handle_action(req_id, data))
                 elif mtype == "webrtc_offer":
-                    stream = str(data.get("stream") or "").strip()
-                    sdp = str(data.get("sdp") or "")
-                    if not STREAM_ID_RE.match(stream) or not sdp:
-                        await _send_reply(req_id, ok=False, error="invalid offer")
-                        continue
-                    try:
-                        status, _ct, raw_ans = await mgr.async_proxy_webrtc_offer(
-                            stream,
-                            sdp.encode("utf-8"),
-                            content_type="application/sdp",
-                            is_external=_is_external_request(request),
-                        )
-                        ans_text = raw_ans.decode("utf-8", errors="replace")
-                        if status in (200, 201):
-                            try:
-                                parsed = json.loads(ans_text)
-                                if isinstance(parsed, dict) and parsed.get("sdp"):
-                                    ans_text = str(parsed["sdp"])
-                            except Exception:  # noqa: BLE001
-                                pass
-                            await _send_reply(req_id, ok=True, data={"sdp": ans_text})
-                        else:
-                            await _send_reply(
-                                req_id, ok=False, error=f"webrtc upstream {status}"
-                            )
-                    except aiohttp.ClientError as err:
-                        await _send_reply(req_id, ok=False, error=str(err))
+                    _spawn(_handle_webrtc_offer(req_id, data))
                 elif mtype == "get_settings":
-                    q_area = str(data.get("area_id") or aid).strip() or aid
-                    payload = await mgr.async_get_settings_payload(
-                        q_area, is_external=_is_external_request(request)
-                    )
-                    await _send_reply(req_id, ok=True, data=payload)
+                    _spawn(_handle_get_settings(req_id, data))
                 elif mtype == "save_settings":
-                    if not role_allows(auth.role, DEVICE_ROLE_PTZ):
-                        await _send_reply(
-                            req_id, ok=False, error="forbidden: view-only device"
-                        )
-                        continue
-                    payload = data.get("payload")
-                    if not isinstance(payload, dict):
-                        await _send_reply(req_id, ok=False, error="expected object")
-                        continue
-                    s_area = str(
-                        (payload.get("general") or {}).get("area_id")
-                        or payload.get("area_id")
-                        or aid
-                    ).strip()
-                    res = await mgr.async_update_settings(
-                        payload, s_area, session_id=sid
-                    )
-                    aid = s_area or aid
-                    await _send_reply(req_id, ok=True, data=res)
+                    _spawn(_handle_save_settings(req_id, data))
                 elif mtype == "sync_intents":
-                    if not role_allows(auth.role, DEVICE_ROLE_ADMIN):
-                        await _send_reply(
-                            req_id, ok=False, error="forbidden: admin role required"
-                        )
-                        continue
-                    res = await hass.services.async_call(
-                        DOMAIN,
-                        SERVICE_SYNC_INTENTS,
-                        blocking=True,
-                        return_response=True,
-                    )
-                    await _send_reply(
-                        req_id, ok=True, data={"ok": True, "result": res}
-                    )
+                    _spawn(_handle_sync_intents(req_id))
         except (asyncio.CancelledError, ConnectionResetError, aiohttp.ClientError):
             pass
         finally:
+            for task in list(in_flight):
+                task.cancel()
+            if in_flight:
+                await asyncio.gather(*in_flight, return_exceptions=True)
             writer_task.cancel()
             try:
                 await writer_task

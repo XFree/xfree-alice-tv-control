@@ -80,11 +80,12 @@ export function resolveGridNavAction(key, focusedIndex, count, cols, totalPages)
 }
 
 export class GridTileLayer {
-  constructor({ urlBuilder, sendWebRtcOffer, onTileStateChange, preferMp4 = false } = {}) {
+  constructor({ urlBuilder, sendWebRtcOffer, onTileStateChange, preferMp4 = false, isExternal = false } = {}) {
     this._urlBuilder = urlBuilder;
     this._sendWebRtcOffer = sendWebRtcOffer;
     this._onTileStateChange = onTileStateChange;
     this._preferMp4 = Boolean(preferMp4);
+    this._isExternal = Boolean(isExternal);
     this._tiles = new Map();
     this._observer = null;
     this._mode = "snapshots";
@@ -206,6 +207,7 @@ export class GridTileLayer {
       urlBuilder: this._urlBuilder,
       sendOffer: this._sendWebRtcOffer,
       timeoutMs: WEBRTC_TIMEOUT_MS,
+      isExternal: this._isExternal,
       isStale: () => gen !== this._generation || this._paused || this._mode !== "webrtc",
       onReady: () => {
         if (gen !== this._generation || !tile.videoEl) return;

@@ -49,8 +49,8 @@ export class AliceCameraFullscreen extends BaseLightElement {
     });
   }
 
-  configure({ urlBuilder, sendWebRtcOffer, onAction, onToast, preferMp4 = false }) {
-    this._callbacks = { urlBuilder, sendWebRtcOffer, onAction, onToast, preferMp4 };
+  configure({ urlBuilder, sendWebRtcOffer, onAction, onToast, preferMp4 = false, isExternal = false }) {
+    this._callbacks = { urlBuilder, sendWebRtcOffer, onAction, onToast, preferMp4, isExternal };
     this._ensureDom();
   }
 
@@ -152,6 +152,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
       urlBuilder: (p) => this._callbacks.urlBuilder(p),
       sendWebRtcOffer: (s, sdp) => this._callbacks.sendWebRtcOffer(s, sdp),
       preferMp4: Boolean(this._callbacks.preferMp4),
+      isExternal: Boolean(this._callbacks.isExternal),
       onStatus: (text) => {
         if (this._transportEl) this._transportEl.textContent = text;
       },

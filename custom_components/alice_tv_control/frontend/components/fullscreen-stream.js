@@ -24,11 +24,11 @@ const LIVE_EDGE_RESYNC_COOLDOWN_MS = 2500;
  * and last-resort transport continuity (WebRTC -> MP4 -> JPG with recovery).
  */
 export class FullscreenStreamController {
-  constructor({ videoEl, stagingVideoEl = null, fallbackImgEl, loadingEl, urlBuilder, sendWebRtcOffer, onStatus, onProfileChange, preferMp4 = false }) {
+  constructor({ videoEl, stagingVideoEl = null, fallbackImgEl, loadingEl, urlBuilder, sendWebRtcOffer, onStatus, onProfileChange, preferMp4 = false, isExternal = false }) {
     Object.assign(this, {
       _activeVideo: videoEl, _stagingVideo: stagingVideoEl, _fallbackImg: fallbackImgEl, _loadingEl: loadingEl,
       _urlBuilder: urlBuilder, _sendOffer: sendWebRtcOffer, _onStatus: onStatus, _onProfileChange: onProfileChange,
-      _preferMp4: Boolean(preferMp4), _active: false, _cam: null, _activeKey: "", _activeStreamName: "", _desiredQuality: "main",
+      _preferMp4: Boolean(preferMp4), _isExternal: Boolean(isExternal), _active: false, _cam: null, _activeKey: "", _activeStreamName: "", _desiredQuality: "main",
       _activeProfile: "main", _profileReason: "normal", _transport: "WebRTC", _fps: null, _hasVisibleFrame: false,
       _activeRtcHandle: null, _stagingRtcHandle: null, _transportHandle: null, _watchdog: null,
       _startTimer: null, _statsTimer: null, _recoveryTimer: null, _lastMetrics: null,
@@ -237,7 +237,7 @@ export class FullscreenStreamController {
     const stallMs = profile === "main" ? MAIN_WEBRTC_STALL_MS : SUB_WEBRTC_STALL_MS;
     const isStale = () => !this._active || gen !== this._swapGeneration || this._activeKey !== key;
     this._activeRtcHandle = startWebRtcSlot({
-      streamName, videoEl: this._activeVideo, urlBuilder: this._urlBuilder, sendOffer: this._sendOffer, profile, isStale,
+      streamName, videoEl: this._activeVideo, urlBuilder: this._urlBuilder, sendOffer: this._sendOffer, profile, isExternal: this._isExternal, isStale,
       onReady: () => {
         if (isStale()) return;
         this._onFrameReady("WebRTC", stallMs, () => this._handleWebRtcFailure(cam, profile, streamName, this._profileReason));
@@ -265,7 +265,7 @@ export class FullscreenStreamController {
     const stallMs = profile === "main" ? MAIN_WEBRTC_STALL_MS : SUB_WEBRTC_STALL_MS;
     const isStale = () => !this._active || gen !== this._swapGeneration || this._pendingTargetKey !== targetKey;
     this._stagingRtcHandle = startWebRtcSlot({
-      streamName, videoEl: stagingEl, urlBuilder: this._urlBuilder, sendOffer: this._sendOffer, profile, isStale,
+      streamName, videoEl: stagingEl, urlBuilder: this._urlBuilder, sendOffer: this._sendOffer, profile, isExternal: this._isExternal, isStale,
       onReady: () => {
         if (isStale()) return;
         const oldVideo = this._activeVideo;
@@ -352,7 +352,7 @@ export class FullscreenStreamController {
     this._startTimer = setTimeout(() => {
       if (!this._active || gen !== this._swapGeneration || this._activeKey !== key) return;
       this._connectDirectWebRtc(cam, resolved.profile, resolved.streamName, resolved.reason);
-    }, 120);
+    }, 60);
   }
 
   start(cam, quality = "main") {
@@ -361,7 +361,7 @@ export class FullscreenStreamController {
 
   async jumpToLiveEdge({ rapidMove = false } = {}) {
     if (!this._active) return false;
-    if (this._activeRtcHandle && typeof this._activeRtcHandle.setLowLatency === "function") this._activeRtcHandle.setLowLatency(0);
+    if (!this._isExternal && this._activeRtcHandle && typeof this._activeRtcHandle.setLowLatency === "function") this._activeRtcHandle.setLowLatency(0);
     const snapped = snapVideoToLiveEdge(this._activeVideo, 0.2);
     if (this._transport !== "WebRTC" || !this._activeRtcHandle || !this._cam) return snapped;
 

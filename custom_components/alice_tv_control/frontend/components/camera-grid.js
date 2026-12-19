@@ -37,7 +37,7 @@ export class AliceCameraGrid extends BaseLightElement {
   _ensureTileLayer() {
     if (this._tileLayer) return this._tileLayer;
     this._tileLayer = new GridTileLayer({
-      urlBuilder: this._callbacks.urlBuilder, sendWebRtcOffer: this._callbacks.sendWebRtcOffer, preferMp4: Boolean(this._callbacks.cameraPreferMp4),
+      urlBuilder: this._callbacks.urlBuilder, sendWebRtcOffer: this._callbacks.sendWebRtcOffer, preferMp4: Boolean(this._callbacks.cameraPreferMp4), isExternal: Boolean(this._callbacks.isExternal),
       onTileStateChange: (cid, tag) => {
         const idx = this._orderedCameras.findIndex((c) => c.camera_id === cid);
         const badges = idx >= 0 && this._cardEls[idx] && this._cardEls[idx].querySelector(".cam-badges");
@@ -52,7 +52,7 @@ export class AliceCameraGrid extends BaseLightElement {
   _ensureMosaicLayer() {
     if (this._mosaicLayer) return this._mosaicLayer;
     this._mosaicLayer = new GpuMosaicLayer({
-      urlBuilder: this._callbacks.urlBuilder, sendWebRtcOffer: this._callbacks.sendWebRtcOffer, preferMp4: Boolean(this._callbacks.preferMp4),
+      urlBuilder: this._callbacks.urlBuilder, sendWebRtcOffer: this._callbacks.sendWebRtcOffer, preferMp4: Boolean(this._callbacks.preferMp4), isExternal: Boolean(this._callbacks.isExternal),
       fetchMosaicLayout: this._callbacks.fetchMosaicLayout,
       onLayout: (data) => {
         if (data && data.pagination) {

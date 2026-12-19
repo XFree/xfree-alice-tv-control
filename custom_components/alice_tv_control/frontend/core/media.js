@@ -82,26 +82,15 @@ export async function readInboundVideoFps(rtcHandle) {
   return m ? m.fps : null;
 }
 
-export function connectWebRtcStream({
-  streamName,
-  videoEl,
-  urlBuilder,
-  sendOffer,
-  timeoutMs = 5200,
-  onReady,
-  onFallback,
-  isStale,
-}) {
+const EXTERNAL_ICE_SERVERS = [{ urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] }];
+
+export function connectWebRtcStream({ streamName, videoEl, urlBuilder, sendOffer, timeoutMs = 5200, isExternal = false, onReady, onFallback, isStale }) {
   if (!window.RTCPeerConnection || !videoEl || !streamName) {
     if (onFallback) onFallback();
-    return {
-      close() {},
-      getStats: () => Promise.resolve(null),
-      setLowLatency() {},
-    };
+    return { close() {}, getStats: () => Promise.resolve(null), setLowLatency() {} };
   }
-
-  const pc = new RTCPeerConnection({ iceServers: [] });
+  // На внешнем Wi-Fi/WAN подключаем STUN и не зажимаем jitterBuffer в 0, чтобы убрать фризы
+  const pc = new RTCPeerConnection({ iceServers: isExternal ? EXTERNAL_ICE_SERVERS : [] });
   let closed = false;
   let settled = false;
   let watchdog = null;
@@ -151,7 +140,7 @@ export function connectWebRtcStream({
   pc.addTransceiver("video", { direction: "recvonly" });
   pc.ontrack = (ev) => {
     if (stale()) return;
-    applyLowLatencyHints(pc, 0);
+    if (!isExternal) applyLowLatencyHints(pc, 0);
     const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
     videoEl.srcObject = stream;
     videoEl.onloadeddata = () => {
@@ -161,7 +150,7 @@ export function connectWebRtcStream({
         clearTimeout(watchdog);
         watchdog = null;
       }
-      applyLowLatencyHints(pc, 0);
+      if (!isExternal) applyLowLatencyHints(pc, 0);
       if (onReady) onReady();
     };
     videoEl.play().catch(() => {});
@@ -172,7 +161,7 @@ export function connectWebRtcStream({
     const cs = pc.connectionState;
     if (cs === "connected") {
       clearDisconnectTimer();
-      applyLowLatencyHints(pc, 0);
+      if (!isExternal) applyLowLatencyHints(pc, 0);
     } else if (cs === "disconnected") {
       clearDisconnectTimer();
       disconnectTimer = setTimeout(() => {
@@ -194,7 +183,7 @@ export function connectWebRtcStream({
       await pc.setLocalDescription(offer);
       await new Promise((resolve) => {
         if (pc.iceGatheringState === "complete") return resolve();
-        const t = setTimeout(resolve, 750);
+        const t = setTimeout(resolve, isExternal ? 1100 : 750);
         pc.onicegatheringstatechange = () => {
           if (pc.iceGatheringState === "complete") {
             clearTimeout(t);
@@ -352,6 +341,7 @@ export function createPlaybackWatchdog({
   let stopped = false;
   let lastFrames = null;
   let lastProgressAt = performance.now();
+  let lastMp4SeekAt = 0;
 
   const timer = setInterval(() => {
     if (stopped || document.hidden) {
@@ -359,11 +349,13 @@ export function createPlaybackWatchdog({
       return;
     }
     const mode = typeof getMode === "function" ? getMode() : "";
-    if (mode === "MP4" && videoEl.buffered && videoEl.buffered.length > 0) {
+    const now = performance.now();
+    if (mode === "MP4" && videoEl.buffered && videoEl.buffered.length > 0 && now - lastMp4SeekAt >= 6000) {
       const end = videoEl.buffered.end(videoEl.buffered.length - 1);
       if (end - videoEl.currentTime > liveDriftSec) {
         try {
-          videoEl.currentTime = Math.max(0, end - 0.15);
+          lastMp4SeekAt = now;
+          videoEl.currentTime = Math.max(0, end - 0.5);
         } catch (_) {}
       }
     }
@@ -375,7 +367,6 @@ export function createPlaybackWatchdog({
     const frames = q && typeof q.totalVideoFrames === "number" ? q.totalVideoFrames : null;
     if (frames === null) return;
 
-    const now = performance.now();
     if (lastFrames === null || frames > lastFrames) {
       lastFrames = frames;
       lastProgressAt = now;

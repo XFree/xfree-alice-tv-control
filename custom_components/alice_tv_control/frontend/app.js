@@ -1,4 +1,5 @@
 import { CameraApiClient, CameraWsTransport, normalizeGridLayout, normalizeGridMode, resolveDeviceSessionId, stripTokenFromUrl } from "./core/api.js";
+import { computeOptimisticState } from "./core/optimistic.js";
 import { applyDeviceProfile, resolveEffectiveGridMode } from "./core/view-profile.js";
 import { BaseLightElement, defineElement } from "./core/wc.js";
 import { el } from "./ui/primitives.js";
@@ -9,19 +10,9 @@ import "./components/camera-settings.js";
 import "./components/install-prompt.js";
 
 const KEY_DOWN_MAP = {
-  ArrowLeft: "ArrowLeft",
-  ArrowRight: "ArrowRight",
-  ArrowUp: "ArrowUp",
-  ArrowDown: "ArrowDown",
-  Enter: "Enter",
-  " ": "Enter",
-  Escape: "Back",
-  Backspace: "Back",
-  BrowserBack: "Back",
-  PageUp: "ChannelUp",
-  PageDown: "ChannelDown",
-  ContextMenu: "Menu",
-  F2: "Menu",
+  ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
+  Enter: "Enter", " ": "Enter", Escape: "Back", Backspace: "Back", BrowserBack: "Back",
+  PageUp: "ChannelUp", PageDown: "ChannelDown", ContextMenu: "Menu", F2: "Menu",
   MediaPlayPause: "FocusToggle", ColorF2Yellow: "FocusToggle", f: "FocusToggle", F: "FocusToggle",
 };
 
@@ -54,14 +45,7 @@ export class AliceCameraApp extends BaseLightElement {
     this._ws = null;
     this._api = new CameraApiClient(this._boot.token || "", this._sessionId, null);
     this._frigateError = s0.frigate_error ? String(s0.frigate_error) : "";
-    this._state = s0.state || {
-      mode: "grid",
-      active_camera: null,
-      quality: "main",
-      ptz_mode: false,
-      hold_return: false,
-      auto_return_remaining: null,
-    };
+    this._state = s0.state || { mode: "grid", active_camera: null, quality: "main", ptz_mode: false, hold_return: false, auto_return_remaining: null };
     this._cameras = s0.cameras || [];
     this._gridMode = normalizeGridMode(s0.grid_mode || "mosaic");
     this._gridLayout = normalizeGridLayout(s0.grid_layout || "auto");
@@ -74,8 +58,7 @@ export class AliceCameraApp extends BaseLightElement {
     this._focusZone = "grid";
     this._deepLinkUrl = s0.deep_link || "alicecam://open";
     this._apkUrl = this._api.url(s0.app_download_url || "/api/alice_tv_control/app.apk");
-    this._toastTimer = null;
-    this._built = false;
+    this._toastTimer = null; this._built = false; this._optimisticSeq = 0; this._pendingNavActions = 0;
   }
 
   connectedCallback() {
@@ -140,7 +123,7 @@ export class AliceCameraApp extends BaseLightElement {
       },
       onMosaicStatus: (st) => { this._mosaicStatus = st; this._updateModeLabel(); },
       onTileWebRtcChange: (liveCount) => { this._webrtcLiveCount = liveCount; this._updateModeLabel(); },
-      preferMp4: this._mosaicPreferMp4, cameraPreferMp4: this._cameraPreferMp4,
+      preferMp4: this._mosaicPreferMp4, cameraPreferMp4: this._cameraPreferMp4, isExternal: this._isExternal,
       onExitApp: () => this._exitApp(),
     });
 
@@ -150,6 +133,7 @@ export class AliceCameraApp extends BaseLightElement {
       onAction: (action, extra) => this._postAction(action, extra),
       onToast: (msg, ms) => this.showToast(msg, ms),
       preferMp4: this._cameraPreferMp4,
+      isExternal: this._isExternal,
     });
 
     this._settingsEl.configure({
@@ -279,10 +263,25 @@ export class AliceCameraApp extends BaseLightElement {
   }
 
   async _postAction(action, extra = {}) {
-    const data = await this._api.postAction(this._area, action, extra);
-    if (data && data.toast) this.showToast(data.toast);
-    if (data && data.state) this.applyServerPayload(data.state);
-    return data;
+    const nextState = computeOptimisticState(this._state, this._cameras, action, extra);
+    const optimistic = Boolean(nextState);
+    let mySeq = 0;
+    if (optimistic) {
+      this._pendingNavActions += 1;
+      mySeq = ++this._optimisticSeq;
+      this._state = nextState;
+      this._syncViews();
+    }
+    try {
+      const data = await this._api.postAction(this._area, action, extra);
+      if (data && data.toast) this.showToast(data.toast);
+      if (data && data.state && (!optimistic || mySeq === this._optimisticSeq)) {
+        this.applyServerPayload(data.state, { fromAction: true });
+      }
+      return data;
+    } finally {
+      if (optimistic) this._pendingNavActions = Math.max(0, this._pendingNavActions - 1);
+    }
   }
 
   _effectiveGridMode() {
@@ -314,7 +313,7 @@ export class AliceCameraApp extends BaseLightElement {
     this._settingsEl.open();
   }
 
-  applyServerPayload(payload) {
+  applyServerPayload(payload, { fromAction = false } = {}) {
     if (!payload) return;
     if (payload.area_id) this._area = payload.area_id;
     if (payload.area_name) this._header.areaLabel.textContent = payload.area_name;
@@ -342,7 +341,9 @@ export class AliceCameraApp extends BaseLightElement {
     });
 
     if (Array.isArray(payload.cameras)) this._cameras = payload.cameras;
-    if (payload.state) this._state = payload.state;
+    if (payload.state && (fromAction || this._pendingNavActions === 0)) {
+      this._state = payload.state;
+    }
     if (payload.toast) this.showToast(payload.toast);
 
     this._syncViews();
