@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   verify:
+    if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -55,6 +56,7 @@ jobs:
           done
 
   build-apk:
+    if: ${{ github.server_url == 'https://github.com' }}
     needs: verify
     runs-on: ubuntu-latest
     steps:
@@ -96,6 +98,7 @@ jobs:
           path: android_tv_app/dist/alice-tv-cameras.apk
 
   publish:
+    if: ${{ github.server_url == 'https://github.com' }}
     needs: [verify, build-apk]
     runs-on: ubuntu-latest
     steps:
@@ -113,7 +116,7 @@ jobs:
 
   notify:
     needs: [verify, build-apk, publish]
-    if: always()
+    if: ${{ always() && github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
