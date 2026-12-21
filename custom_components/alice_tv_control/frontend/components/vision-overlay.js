@@ -12,6 +12,7 @@ export class AliceVisionOverlay extends BaseLightElement {
     this._payload = null;
     this._lastListPayload = null;
     this._selectedIdx = 0;
+    this._describing = false;
     this._autoHideTimer = null;
     this._built = false;
   }
@@ -106,6 +107,31 @@ export class AliceVisionOverlay extends BaseLightElement {
     if (this._cfg.onSelectEvent) this._cfg.onSelectEvent(ref, mode);
   }
 
+  async _describeEvent(ref) {
+    if (this._describing || !this._cfg.onDescribeEvent) return;
+    this._describing = true;
+    this._render();
+    try {
+      const res = await this._cfg.onDescribeEvent(ref);
+      const text = res && res.data && res.data.text;
+      if (text) {
+        if (this._payload && this._payload.event && (this._payload.index === ref || this._payload.event.index === ref)) {
+          this._payload = { ...this._payload, event: { ...this._payload.event, short_summary: text } };
+        }
+        if (this._lastListPayload && Array.isArray(this._lastListPayload.events)) {
+          this._lastListPayload = {
+            ...this._lastListPayload,
+            events: this._lastListPayload.events.map((e, i) => ((e.index || i + 1) === ref ? { ...e, short_summary: text } : e)),
+          };
+          if (this._payload && this._payload.view === "events_overlay") this._payload = this._lastListPayload;
+        }
+      }
+    } finally {
+      this._describing = false;
+      if (this.isOpen) this._render();
+    }
+  }
+
   openCommandsMenu(cameras = []) {
     this._clearAutoHide();
     this._selectedIdx = 0;
@@ -164,8 +190,10 @@ export class AliceVisionOverlay extends BaseLightElement {
       this.append(
         renderEventMediaView(this._payload, {
           hasList: Boolean(this._lastListPayload),
+          describing: this._describing,
           urlBuilder: (u) => this._url(u),
           onSwitchMode: (idx, mode) => this._openEvent(idx, mode),
+          onDescribe: (idx) => this._describeEvent(idx),
           onBack: () => this._backToListOrClose(),
           onClose: () => this.close({ notifyServer: true }),
         })
@@ -215,9 +243,15 @@ export class AliceVisionOverlay extends BaseLightElement {
         if (chosen) this._openEvent(chosen.index || this._selectedIdx + 1, "clip");
         return true;
       }
+      if (key === "Menu") {
+        const chosen = events[this._selectedIdx];
+        if (chosen) this._describeEvent(chosen.index || this._selectedIdx + 1);
+        return true;
+      }
       return true;
     }
     if (view === "event_media") {
+      if (key === "Menu") { this._describeEvent(this._payload.index || 1); return true; }
       if (key === "Enter") {
         const vid = this.querySelector("video");
         if (vid) { if (vid.paused) vid.play().catch(() => {}); else vid.pause(); }

@@ -386,14 +386,16 @@ export class CameraApiClient {
     if (!this.ws || !this.ws.isOpen()) return null;
     try { return await this.ws.request("vision_show_event", { ref, mode }, 8000); } catch (_) { return null; }
   }
-
   async requestVisionSummary({ period = "today", severity = "all", labels = null, camera = null, limit = 6 } = {}) {
     if (!this.ws || !this.ws.isOpen()) return null;
     try { return await this.ws.request("vision_summary", { period, severity, labels, camera, limit }, 12000); } catch (_) { return null; }
   }
-
   async describeVisionCamera(camera) {
     if (!this.ws || !this.ws.isOpen()) return null;
     try { return await this.ws.request("vision_describe", { camera }, 25000); } catch (_) { return null; }
+  }
+  async describeVisionEvent(ref) {
+    if (!this.ws || !this.ws.isOpen()) return null;
+    try { return await this.ws.request("vision_describe_event", { ref }, 38000); } catch (_) { return null; }
   }
 }

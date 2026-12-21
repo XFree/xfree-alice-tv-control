@@ -983,6 +983,38 @@ class TvCamerasWsView(HomeAssistantView):
             )
             await _send_reply(req_id, ok=True, data=res)
 
+        async def _handle_vision_describe_event(req_id: Any, data: dict[str, Any]) -> None:
+            from .vision import FrigateVisionAdapter, FrigateVisionError
+            from . import _get_vision_store
+
+            ref = data.get("ref", "last")
+            store = _get_vision_store(hass)
+            resolved = store.resolve(aid, ref)
+            if resolved is None:
+                await _send_reply(req_id, ok=False, error="event not found")
+                return
+            idx, ev = resolved
+            cam_labels = {c.camera_id: (c.name or c.camera_id) for c in mgr.cameras}
+            adapter = FrigateVisionAdapter(
+                mgr.frigate_url,
+                lambda: async_get_clientsession(hass),
+                camera_labels=cam_labels,
+            )
+            try:
+                ans = await adapter.describe_event(ev)
+            except FrigateVisionError as err:
+                await _send_reply(req_id, ok=False, error=str(err))
+                return
+            from dataclasses import replace
+
+            updated = replace(ev, short_summary=ans.text, scene=ans.raw_text or ans.text)
+            store.update_event(aid, idx, updated)
+            await _send_reply(
+                req_id,
+                ok=True,
+                data={"index": idx, "text": ans.text, "event": updated.to_dict(index=idx)},
+            )
+
         async def _handle_vision_show_event(req_id: Any, data: dict[str, Any]) -> None:
             ref = data.get("ref", "last")
             mode = "snapshot" if str(data.get("mode") or "clip") == "snapshot" else "clip"
@@ -1053,6 +1085,8 @@ class TvCamerasWsView(HomeAssistantView):
                     _spawn(_handle_vision_summary(req_id, data))
                 elif mtype == "vision_describe":
                     _spawn(_handle_vision_describe(req_id, data))
+                elif mtype == "vision_describe_event":
+                    _spawn(_handle_vision_describe_event(req_id, data))
                 elif mtype == "vision_show_event":
                     _spawn(_handle_vision_show_event(req_id, data))
         except (asyncio.CancelledError, ConnectionResetError, aiohttp.ClientError):

@@ -88,13 +88,13 @@ export function renderEventsListView(payload, { selectedIdx, urlBuilder, onSelec
   const footer = el("div", { class: "vision-footer" });
   footer.append(
     el("span", { class: "vision-hint" }, payload.hint || "Скажи: «Алиса, включи запись 1» или выбери карточку пультом"),
-    el("span", { class: "vision-keys-hint" }, "OK — видео · Back — закрыть")
+    el("span", { class: "vision-keys-hint" }, "OK — видео · Menu — описать ИИ · Back — закрыть")
   );
   sheet.append(footer);
   return sheet;
 }
 
-export function renderEventMediaView(payload, { hasList, urlBuilder, onSwitchMode, onBack, onClose }) {
+export function renderEventMediaView(payload, { hasList, describing = false, urlBuilder, onSwitchMode, onDescribe, onBack, onClose }) {
   const ev = payload.event || {};
   const idx = payload.index || ev.index || 1;
   const mode = payload.mode === "snapshot" ? "snapshot" : "clip";
@@ -109,6 +109,15 @@ export function renderEventMediaView(payload, { hasList, urlBuilder, onSwitchMod
   );
 
   const controls = el("div", { class: "vision-header-actions" });
+  if (onDescribe) {
+    controls.append(
+      el(
+        "button",
+        { class: "vision-btn", type: "button", disabled: describing ? "" : null, onClick: () => !describing && onDescribe(idx) },
+        describing ? "⏳ Анализирую…" : "✨ Описать ИИ"
+      )
+    );
+  }
   if (mode === "snapshot" && ev.clip_url) {
     controls.append(el("button", { class: "vision-btn vision-btn-primary", type: "button", onClick: () => onSwitchMode(idx, "clip") }, "▶ Включить запись"));
   } else if (mode === "clip" && ev.snapshot_url) {

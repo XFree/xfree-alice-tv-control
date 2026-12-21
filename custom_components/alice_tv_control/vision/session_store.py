@@ -184,6 +184,14 @@ class EventSessionStore:
                 return (idx, ev)
         return None
 
+    def update_event(self, area_id: str | None, index: int, event: ReviewEvent) -> bool:
+        """Обновляет объект события (например, после on-demand AI-описания) в активной сессии."""
+        session = self.get_session(area_id)
+        if session is None or index not in session.items:
+            return False
+        session.items[index] = event
+        return True
+
 
 def resolve_time_window(
     period: str,

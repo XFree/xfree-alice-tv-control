@@ -2471,7 +2471,7 @@ html[data-device="mobile"] .cam-title {
 }
 
 .vision-title {
-  font-size: 22px;
+  font-size: 18px;
   font-weight: 700;
   color: var(--text);
   white-space: nowrap;
@@ -2484,24 +2484,27 @@ html[data-device="mobile"] .cam-title {
   border-radius: 999px;
   background: var(--surface-2);
   color: var(--muted);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
+  flex-shrink: 0;
 }
 
 .vision-header-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .vision-btn {
-  padding: 8px 16px;
+  padding: 6px 12px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -2526,31 +2529,45 @@ html[data-device="mobile"] .cam-title {
 
 .vision-events-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 16px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
   overflow-y: auto;
   padding: 4px;
+  align-content: start;
+}
+
+@media (max-width: 900px) {
+  .vision-events-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .vision-events-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .vision-card {
-  display: flex;
-  flex-direction: column;
-  background: var(--surface-2);
-  border: 2px solid transparent;
-  border-radius: 14px;
+  position: relative;
+  aspect-ratio: 16 / 9;
+  background: #070b12;
+  border: 2px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
   overflow: hidden;
   cursor: pointer;
-  transition: transform 0.14s ease, border-color 0.14s ease;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .vision-card.focused,
 .vision-card:hover {
   border-color: var(--focus);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35);
   transform: translateY(-2px);
 }
 
 .vision-card.threat {
-  border-color: rgba(239, 68, 68, 0.55);
+  border-color: rgba(239, 68, 68, 0.65);
 }
 
 .vision-card.threat.focused {
@@ -2558,8 +2575,8 @@ html[data-device="mobile"] .cam-title {
 }
 
 .vision-card-media {
-  position: relative;
-  aspect-ratio: 16 / 9;
+  position: absolute;
+  inset: 0;
   background: #070b12;
   overflow: hidden;
 }
@@ -2573,61 +2590,80 @@ html[data-device="mobile"] .cam-title {
 
 .vision-badge-num {
   position: absolute;
-  top: 10px;
-  left: 10px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: rgba(14, 165, 233, 0.92);
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: rgba(14, 165, 233, 0.9);
   color: #04131e;
-  font-size: 15px;
+  font-size: 13px;
   font-weight: 800;
 }
 
 .vision-badge-time {
   position: absolute;
-  top: 10px;
-  right: 10px;
-  padding: 4px 10px;
-  border-radius: 8px;
-  background: rgba(11, 16, 24, 0.82);
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 2px 8px;
+  border-radius: 7px;
+  background: rgba(5, 10, 18, 0.72);
   color: var(--text);
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
 }
 
 .vision-card-body {
-  padding: 12px 14px 14px;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 28px 10px 8px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
+  background: linear-gradient(
+    to top,
+    rgba(4, 9, 18, 0.88) 0%,
+    rgba(4, 9, 18, 0.58) 62%,
+    rgba(4, 9, 18, 0) 100%
+  );
 }
 
 .vision-card-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .vision-card-cam {
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   color: #7dd3fc;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
 }
 
 .vision-badge-threat {
-  padding: 2px 8px;
+  padding: 1px 7px;
   border-radius: 999px;
-  background: rgba(239, 68, 68, 0.22);
-  color: #fca5a5;
-  font-size: 11px;
+  background: rgba(239, 68, 68, 0.35);
+  color: #fecaca;
+  font-size: 10px;
   font-weight: 700;
 }
 
 .vision-card-summary {
-  font-size: 14px;
-  line-height: 1.4;
-  color: var(--text);
+  font-size: 12px;
+  line-height: 1.3;
+  color: rgba(241, 245, 249, 0.95);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .vision-cmd-grid {

@@ -156,7 +156,7 @@ export class AliceCameraApp extends BaseLightElement {
       },
     });
 
-    this._visionEl.configure({ urlBuilder: (p) => this._api.url(p), onDismiss: () => this._api.dismissVision(), onSelectEvent: (ref, mode) => this._api.showVisionEvent(ref, mode), onLoadPreset: (p) => this._openEvents(p), onDescribeCamera: (c) => this._describeCamera(c) });
+    this._visionEl.configure({ urlBuilder: (p) => this._api.url(p), onDismiss: () => this._api.dismissVision(), onSelectEvent: (ref, mode) => this._api.showVisionEvent(ref, mode), onLoadPreset: (p) => this._openEvents(p), onDescribeCamera: (c) => this._describeCamera(c), onDescribeEvent: (ref) => this._api.describeVisionEvent(ref) });
 
     this._ws = new CameraWsTransport({
       token: this._boot.token || "",

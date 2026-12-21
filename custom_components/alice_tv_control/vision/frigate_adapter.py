@@ -124,6 +124,25 @@ class FrigateVisionAdapter:
         }
         return await self._post_chat(base, payload, camera=camera, timeout=timeout)
 
+    async def describe_event(
+        self,
+        event: ReviewEvent,
+        *,
+        timeout: float = 35.0,
+    ) -> VisionAnswer:
+        """Генерирует AI-описание конкретного события Frigate по запросу пользователя."""
+        from datetime import datetime
+
+        t_start = datetime.fromtimestamp(event.start_ts).strftime("%d.%m %H:%M:%S")
+        t_end = datetime.fromtimestamp(event.end_ts).strftime("%H:%M:%S")
+        objs = ", ".join(event.objects) if event.objects else "объект"
+        prompt = (
+            f"Найди событие на камере {event.camera} в интервале {t_start}–{t_end} "
+            f"(объекты: {objs}, id: {event.event_id}) и кратко опиши, что именно произошло "
+            f"в кадре, кто или что там видно и что делал объект."
+        )
+        return await self.ask_history(prompt, camera=event.camera, timeout=timeout)
+
     async def _post_chat(
         self,
         base: str,
@@ -300,7 +319,22 @@ class FrigateVisionAdapter:
         data_block = item.get("data") if isinstance(item.get("data"), Mapping) else {}
         meta = data_block.get("metadata") if isinstance(data_block.get("metadata"), Mapping) else {}
         raw_objs = data_block.get("objects") if isinstance(data_block.get("objects"), list) else []
-        objects = tuple(str(o) for o in raw_objs if o)
+        cleaned_objs: list[str] = []
+        for o in raw_objs:
+            s = str(o or "").strip()
+            if not s:
+                continue
+            if s.endswith("-verified"):
+                s = s[: -len("-verified")]
+            if s and s not in cleaned_objs:
+                cleaned_objs.append(s)
+        objects = tuple(cleaned_objs)
+        raw_subs = data_block.get("sub_labels") if isinstance(data_block.get("sub_labels"), list) else []
+        sub_labels: list[str] = []
+        for sl in raw_subs:
+            s = str(sl or "").strip()
+            if s and s not in sub_labels:
+                sub_labels.append(s)
 
         title = clean_for_tts(str(meta.get("title") or ""), max_chars=120)
         short_summary = clean_for_tts(str(meta.get("shortSummary") or ""), max_chars=260)
@@ -310,10 +344,14 @@ class FrigateVisionAdapter:
         except (TypeError, ValueError):
             threat_level = 0
 
-        # Аккуратный fallback, если событие старое (до включения review.genai)
+        # Аккуратный fallback, если событие без GenAI metadata
         if not short_summary:
             if title:
                 short_summary = title
+            elif sub_labels:
+                ru_objs = ", ".join(_OBJECT_LABELS_RU.get(o, o) for o in objects[:2])
+                names = ", ".join(sub_labels[:2])
+                short_summary = f"{names} ({ru_objs})" if ru_objs else names
             elif objects:
                 ru_objs = ", ".join(_OBJECT_LABELS_RU.get(o, o) for o in objects[:3])
                 short_summary = f"Зафиксированы объекты: {ru_objs}."
