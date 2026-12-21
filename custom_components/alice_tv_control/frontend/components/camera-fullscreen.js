@@ -1,14 +1,7 @@
 import { BaseLightElement, defineElement } from "../core/wc.js";
 import { button, el } from "../ui/primitives.js";
 import { bindFullscreenInteractions, createFullscreenControls, syncFullscreenPtzUi } from "./camera-fullscreen-controls.js";
-import {
-  clearPtzInputTimers,
-  endPtzInput,
-  handleFullscreenKey,
-  startPtzInput,
-  togglePtzFocusMode,
-  triggerPtzAutofocus,
-} from "./camera-fullscreen-keys.js";
+import { clearPtzInputTimers, endPtzInput, handleFullscreenKey, sortElementsVisually, startPtzInput, togglePtzFocusMode, triggerPtzAutofocus } from "./camera-fullscreen-keys.js";
 import { FullscreenStreamController } from "./fullscreen-stream.js";
 import { PTZ_TRANSIENT_PRESET_MS, PTZ_TRANSIENT_ZOOM_MS, PtzQualityController } from "./ptz-quality-controller.js";
 
@@ -24,6 +17,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._presetBarOpen = false;
     this._hudFocusMode = false;
     this._hudFocusIdx = 0;
+    this._hudFocusBtn = null;
     this._focusedPresetIdx = 0;
     this._hudFadeTimer = null;
     this._hudFocusIdleTimer = null;
@@ -91,8 +85,8 @@ export class AliceCameraFullscreen extends BaseLightElement {
       onTogglePresets: () => {
         if (!this._cam || !this._cam.ptz || !this._cam.ptz.presets.length) return;
         this._presetBarOpen = !this._presetBarOpen;
-        this._renderPresetBar(this._cam);
-        this.wakeHud();
+        if (this._presetBarOpen) this._hudFocusMode = false;
+        this.render();
       },
       onTogglePtz: () => {
         if (!this._cam || !this._cam.ptz || !this._cam.ptz.is_ptz) return;
@@ -199,6 +193,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
       const vis = this._visibleHudButtons();
       const idx = vis.indexOf(this._ptzBtnEl);
       this._hudFocusIdx = idx >= 0 ? idx : 0;
+      this._hudFocusBtn = vis[this._hudFocusIdx] || null;
     }
     this._ptzQuality.exitPtzMode(() => this._ptzContext());
     this.render();
@@ -298,17 +293,23 @@ export class AliceCameraFullscreen extends BaseLightElement {
   }
 
   _visibleHudButtons() {
-    return (this._hudButtons || []).filter((btn) => btn && !btn.classList.contains("hidden"));
+    return sortElementsVisually((this._hudButtons || []).filter((btn) => btn && !btn.classList.contains("hidden")));
   }
 
   _syncHudFocus() {
     (this._hudButtons || []).forEach((btn) => btn && btn.classList.remove("focused"));
-    if (!this._hudFocusMode) return;
+    if (!this._hudFocusMode) return void (this._hudFocusBtn = null);
     const vis = this._visibleHudButtons();
-    if (!vis.length) return void (this._hudFocusMode = false);
-    if (this._hudFocusIdx >= vis.length) this._hudFocusIdx = vis.length - 1;
-    if (this._hudFocusIdx < 0) this._hudFocusIdx = 0;
-    vis[this._hudFocusIdx].classList.add("focused");
+    if (!vis.length) return void ((this._hudFocusMode = false), (this._hudFocusBtn = null));
+    const pinnedIdx = this._hudFocusBtn ? vis.indexOf(this._hudFocusBtn) : -1;
+    this._hudFocusIdx = pinnedIdx >= 0 ? pinnedIdx : Math.max(0, Math.min(this._hudFocusIdx, vis.length - 1));
+    this._hudFocusBtn = vis[this._hudFocusIdx];
+    this._hudFocusBtn.classList.add("focused");
+  }
+
+  _syncPresetFocus() {
+    if (!this._presetBarEl) return;
+    this._presetBarEl.querySelectorAll(".preset-btn").forEach((btn, idx) => btn.classList.toggle("focused", idx === this._focusedPresetIdx));
   }
 
   _clearPtzHighlights() {

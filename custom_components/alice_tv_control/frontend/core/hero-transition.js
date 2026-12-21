@@ -193,3 +193,147 @@ export class HeroPreviewController {
     this._cameraId = "";
   }
 }
+
+let activeExitOverlay = null;
+
+/**
+ * Мгновенно отменяет текущую анимацию возврата в сетку (если пользователь сразу открыл другую камеру).
+ */
+export function cancelHeroExitTransition() {
+  if (!activeExitOverlay) return;
+  clearTimeout(activeExitOverlay.fadeTimer);
+  clearTimeout(activeExitOverlay.cleanTimer);
+  if (activeExitOverlay.canvas) activeExitOverlay.canvas.remove();
+  activeExitOverlay = null;
+}
+
+/**
+ * Снимает текущий кадр полноэкранной камеры (живое видео, hero-превью или fallback-img)
+ * до остановки потока, чтобы плавно сжать его обратно в ячейку сетки.
+ */
+export function captureFullscreenCameraFrame(fsEl, cameraId) {
+  if (!fsEl || !cameraId || fsEl.classList.contains("hidden")) return null;
+  const stage = fsEl.querySelector(".video-stage");
+  if (!stage) return null;
+  const sr = stage.getBoundingClientRect();
+  if (sr.width < 12 || sr.height < 12) return null;
+
+  let srcEl = null;
+  let sw = 0;
+  let sh = 0;
+
+  const liveVideo = stage.querySelector("video.stream-active:not(.hidden)");
+  if (liveVideo && liveVideo.videoWidth > 0 && liveVideo.videoHeight > 0 && liveVideo.readyState >= 2) {
+    srcEl = liveVideo;
+    sw = liveVideo.videoWidth;
+    sh = liveVideo.videoHeight;
+  }
+  if (!srcEl) {
+    const heroCanvas = stage.querySelector("canvas.hero-preview-canvas");
+    if (heroCanvas && heroCanvas.width > 0 && heroCanvas.height > 0) {
+      srcEl = heroCanvas;
+      sw = heroCanvas.width;
+      sh = heroCanvas.height;
+    }
+  }
+  if (!srcEl) {
+    const fallbackImg = stage.querySelector("img#live-fallback-img:not(.hidden)");
+    if (fallbackImg && fallbackImg.naturalWidth > 0 && fallbackImg.naturalHeight > 0) {
+      srcEl = fallbackImg;
+      sw = fallbackImg.naturalWidth;
+      sh = fallbackImg.naturalHeight;
+    }
+  }
+  if (!srcEl || sw < 2 || sh < 2) return null;
+
+  const scale = Math.min(1, MAX_CAPTURE_DIM / Math.max(sw, sh));
+  const cw = Math.max(2, Math.round(sw * scale));
+  const ch = Math.max(2, Math.round(sh * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = cw;
+  canvas.height = ch;
+  canvas.className = "hero-exit-canvas";
+  try {
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return null;
+    ctx.drawImage(srcEl, 0, 0, sw, sh, 0, 0, cw, ch);
+  } catch (_) {
+    return null;
+  }
+
+  // Прямоугольник кадра (object-fit: contain) внутри полноэкранной сцены
+  const aspect = sw / sh;
+  let fromW = sr.width;
+  let fromH = sr.width / aspect;
+  if (fromH > sr.height) {
+    fromH = sr.height;
+    fromW = sr.height * aspect;
+  }
+  const fromRect = {
+    left: sr.left + (sr.width - fromW) / 2,
+    top: sr.top + (sr.height - fromH) / 2,
+    width: fromW,
+    height: fromH,
+  };
+  return { cameraId, canvas, fromRect };
+}
+
+/**
+ * Запускает обратный FLIP-зум: сжимает захваченный кадр из fullscreen точно в ячейку сетки/мозаики.
+ */
+export function playHeroExitTransition(exitFrame, gridEl) {
+  cancelHeroExitTransition();
+  if (!exitFrame || !exitFrame.canvas || !exitFrame.fromRect) return;
+  const { cameraId, canvas, fromRect } = exitFrame;
+  if (fromRect.width < 12 || fromRect.height < 12) return;
+
+  Object.assign(canvas.style, {
+    left: `${fromRect.left}px`,
+    top: `${fromRect.top}px`,
+    width: `${fromRect.width}px`,
+    height: `${fromRect.height}px`,
+    opacity: "1",
+    borderRadius: "0px",
+    transition: "none",
+    transform: "translate3d(0, 0, 0) scale(1, 1)",
+  });
+  document.body.appendChild(canvas);
+  canvas.getBoundingClientRect();
+
+  const card = gridEl && !gridEl.classList.contains("hidden")
+    ? gridEl.querySelector(`.cam-card[data-camera-id="${CSS.escape(cameraId)}"]`)
+    : null;
+  const toRect = card ? card.getBoundingClientRect() : null;
+  const hasTarget = Boolean(toRect && toRect.width >= 12 && toRect.height >= 12);
+
+  const state = { canvas, fadeTimer: null, cleanTimer: null };
+  activeExitOverlay = state;
+
+  requestAnimationFrame(() => {
+    if (activeExitOverlay !== state) return;
+    if (hasTarget) {
+      const dx = toRect.left + toRect.width / 2 - (fromRect.left + fromRect.width / 2);
+      const dy = toRect.top + toRect.height / 2 - (fromRect.top + fromRect.height / 2);
+      const sx = toRect.width / fromRect.width;
+      const sy = toRect.height / fromRect.height;
+      canvas.style.transition =
+        "transform 240ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 240ms ease, opacity 90ms ease";
+      canvas.style.transform = `translate3d(${dx}px, ${dy}px, 0) scale(${sx}, ${sy})`;
+      canvas.style.borderRadius = "14px";
+      state.fadeTimer = setTimeout(() => {
+        if (activeExitOverlay === state) canvas.style.opacity = "0";
+      }, 165);
+      state.cleanTimer = setTimeout(() => {
+        if (activeExitOverlay === state) cancelHeroExitTransition();
+      }, 270);
+    } else {
+      canvas.style.transition = "transform 210ms ease, border-radius 210ms ease, opacity 210ms ease";
+      canvas.style.transform = "translate3d(0, 0, 0) scale(0.92)";
+      canvas.style.borderRadius = "14px";
+      canvas.style.opacity = "0";
+      state.cleanTimer = setTimeout(() => {
+        if (activeExitOverlay === state) cancelHeroExitTransition();
+      }, 230);
+    }
+  });
+}

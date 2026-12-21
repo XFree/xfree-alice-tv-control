@@ -515,6 +515,15 @@ body {
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
 }
 
+canvas.hero-exit-canvas {
+  position: fixed;
+  z-index: 60;
+  display: block;
+  pointer-events: none;
+  will-change: transform, opacity;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+
 .stream-loading {
   position: absolute;
   z-index: 4;

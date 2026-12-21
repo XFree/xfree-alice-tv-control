@@ -287,14 +287,14 @@ export function createFullscreenControls({
     zoomButtons,
     hudButtons: [
       qualityBtn,
-      prevBtn,
-      nextBtn,
       presetsBtn,
       ptzToggleBtn,
       zoomInHudBtn,
       zoomOutHudBtn,
       homeBtn,
       holdReturnBtn,
+      prevBtn,
+      nextBtn,
       castTvBtn,
       backGridBtn,
     ],
@@ -355,6 +355,8 @@ export function syncFullscreenPtzUi(host, cam) {
     if (cam.ptz && cam.ptz.auto_return_seconds > 0) parts.push("Menu (≡): Удержать");
     parts.push("1-9: Пресет", "0: Дом", "OK/Back: Выйти");
     hintsText = parts.join(" · ");
+  } else if (host._presetBarOpen) {
+    hintsText = "Стрелки: Выбор пресета · OK: Перейти · Back: Закрыть";
   } else if (host._hudFocusMode) {
     hintsText = "◀/▶: Панель (Качество/Пресеты/PTZ/Зум/Дом) · OK: Нажать · ▼/Back: Скрыть";
   } else if (isPtz) {

@@ -1,5 +1,5 @@
 import { CameraApiClient, CameraWsTransport, normalizeGridLayout, normalizeGridMode, resolveDeviceSessionId, stripTokenFromUrl } from "./core/api.js";
-import { captureGridCameraFrame } from "./core/hero-transition.js";
+import { cancelHeroExitTransition, captureFullscreenCameraFrame, captureGridCameraFrame, playHeroExitTransition } from "./core/hero-transition.js";
 import { computeOptimisticState } from "./core/optimistic.js";
 import { applyDeviceProfile, resolveEffectiveGridMode } from "./core/view-profile.js";
 import { BaseLightElement, defineElement } from "./core/wc.js";
@@ -359,27 +359,16 @@ export class AliceCameraApp extends BaseLightElement {
     const effectiveFs = fsMode && Boolean(activeCam);
     const fsActive = !this._settingsEl.isOpen && effectiveFs;
     const paused = this._settingsEl.isOpen || effectiveFs;
-    const heroPreview = fsActive && !this._fsEl._active ? captureGridCameraFrame(this._gridEl, activeCam.camera_id) : null;
+    const wasFs = Boolean(this._fsEl._active);
+    const prevCamId = this._fsEl._cam && this._fsEl._cam.camera_id;
+    const heroPreview = fsActive && !wasFs ? captureGridCameraFrame(this._gridEl, activeCam.camera_id) : null;
+    const heroExit = !fsActive && wasFs && !this._settingsEl.isOpen && prevCamId ? captureFullscreenCameraFrame(this._fsEl, prevCamId) : null;
+    if (heroPreview || this._settingsEl.isOpen) cancelHeroExitTransition();
     if (effectiveFs && activeCam) this._gridEl.focusCameraById(activeCam.camera_id);
 
-    this._gridEl.setState({
-      cameras: this._cameras,
-      gridMode: effectiveGridMode,
-      gridLayout: this._gridLayout,
-      page: this._page,
-      frigateError: this._frigateError,
-      deviceProfile: this._deviceProfile,
-      paused,
-    });
-
-    this._fsEl.setState({
-      active: fsActive,
-      camera: activeCam,
-      roomState: this._state,
-      isTvSession: this._isTvSession,
-      ptzStepSeconds: this._ptzStepSeconds,
-      heroPreview,
-    });
+    this._gridEl.setState({ cameras: this._cameras, gridMode: effectiveGridMode, gridLayout: this._gridLayout, page: this._page, frigateError: this._frigateError, deviceProfile: this._deviceProfile, paused });
+    this._fsEl.setState({ active: fsActive, camera: activeCam, roomState: this._state, isTvSession: this._isTvSession, ptzStepSeconds: this._ptzStepSeconds, heroPreview });
+    if (heroExit) playHeroExitTransition(heroExit, this._gridEl);
     this._header.syncFocus();
   }
 
