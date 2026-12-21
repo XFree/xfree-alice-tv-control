@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   verify:
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
@@ -56,6 +57,7 @@ jobs:
 
   build-apk:
     needs: verify
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -97,6 +99,7 @@ jobs:
 
   publish:
     needs: [verify, build-apk]
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -113,7 +116,7 @@ jobs:
 
   notify:
     needs: [verify, build-apk, publish]
-    if: always()
+    if: always() && github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

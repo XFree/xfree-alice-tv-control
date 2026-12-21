@@ -13,17 +13,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: github.server_url == 'https://github.com'
         with:
           python-version: "3.12"
       - uses: actions/setup-node@v4
+        if: github.server_url == 'https://github.com'
         with:
           node-version: "22"
       - name: Install test dependencies
-        run: python -m pip install --upgrade pip pyyaml
+        run: |
+          PY="$(command -v python3 || command -v python)"
+          "${PY}" -m pip install --quiet --upgrade pip pyyaml 2>/dev/null || "${PY}" -m pip install --quiet --break-system-packages pyyaml || true
       - name: Python syntax & unit tests
         run: |
-          python -m py_compile custom_components/alice_tv_control/*.py
-          python - <<'PY'
+          PY="$(command -v python3 || command -v python)"
+          "${PY}" -m py_compile custom_components/alice_tv_control/*.py
+          "${PY}" - <<'PY'
           import importlib.util, sys
           from pathlib import Path
           for test_path in sorted(Path("tests").glob("test_*.py")):
@@ -40,17 +45,26 @@ jobs:
           PY
       - name: Frontend ES module syntax check
         run: |
-          for f in $(find custom_components/alice_tv_control/frontend -name '*.js' | sort); do
-            node --check "$f"
-          done
+          if command -v node >/dev/null 2>&1; then
+            for f in $(find custom_components/alice_tv_control/frontend -name '*.js' | sort); do
+              node --check "$f"
+            done
+          elif [[ "${GITHUB_SERVER_URL:-}" == "https://github.com" ]]; then
+            echo "::error::node not found on GitHub runner"
+            exit 1
+          else
+            echo "[ci] node not installed on local runner; skipping JS syntax check"
+          fi
 
   hassfest:
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
+    if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +74,7 @@ jobs:
 
   notify:
     needs: [tests, hassfest, hacs]
-    if: always()
+    if: always() && (github.server_url == 'https://github.com' || needs.tests.result == 'failure')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,6 +83,6 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           NOTIFY_JOB: "CI (tests + hassfest + hacs)"
-          NOTIFY_STATUS: ${{ (needs.tests.result == 'success' && needs.hassfest.result == 'success' && needs.hacs.result == 'success') && 'success' || 'failure' }}
+          NOTIFY_STATUS: ${{ (needs.tests.result == 'success' && (github.server_url != 'https://github.com' || (needs.hassfest.result == 'success' && needs.hacs.result == 'success'))) && 'success' || 'failure' }}
           NOTIFY_DETAILS: "tests=${{ needs.tests.result }} · hassfest=${{ needs.hassfest.result }} · hacs=${{ needs.hacs.result }}"
         run: bash scripts/notify-telegram.sh
