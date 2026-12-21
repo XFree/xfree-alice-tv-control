@@ -22,5 +22,5 @@
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/XFree/xfree-alice-tv-control/issues",
   "requirements": [],
-  "version": "0.9.2"
+  "version": "0.9.3"
 }

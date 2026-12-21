@@ -9,7 +9,26 @@ from pathlib import Path
 import sys
 import types
 
-import pytest
+if "aiohttp" not in sys.modules:
+    try:
+        import aiohttp  # noqa: F401
+    except ImportError:
+        _aiohttp_stub = types.ModuleType("aiohttp")
+
+        class _ClientError(Exception):
+            pass
+
+        class _ClientTimeout:
+            def __init__(self, total=None, **kwargs):
+                self.total = total
+
+        class _ClientSession:
+            pass
+
+        _aiohttp_stub.ClientError = _ClientError  # type: ignore[attr-defined]
+        _aiohttp_stub.ClientTimeout = _ClientTimeout  # type: ignore[attr-defined]
+        _aiohttp_stub.ClientSession = _ClientSession  # type: ignore[attr-defined]
+        sys.modules["aiohttp"] = _aiohttp_stub
 
 _PKG_DIR = Path(__file__).resolve().parents[1] / "custom_components" / "alice_tv_control"
 
@@ -212,8 +231,11 @@ def test_frigate_adapter_stream_live_ndjson() -> None:
 
 def test_frigate_error_without_url() -> None:
     adapter = FrigateVisionAdapter("", lambda: _FakeSession(_FakeResponse()))
-    with pytest.raises(FrigateVisionError):
+    try:
         asyncio.run(adapter.describe_live("camera_street_pole"))
+    except FrigateVisionError:
+        return
+    raise AssertionError("Expected FrigateVisionError when URL is empty")
 
 
 def test_event_session_store_numbering_numerals_and_ttl() -> None:
@@ -253,7 +275,7 @@ def test_resolve_time_window_night_preset() -> None:
     a, b, label = resolve_time_window("night", now=morning)
     assert label == "за ночь"
     assert b == morning.timestamp()
-    assert b - a == pytest.approx(9.5 * 3600)
+    assert abs((b - a) - 9.5 * 3600) < 1e-6
 
 
 def test_outputs_and_voice_formatting() -> None:
@@ -469,9 +491,13 @@ def test_router_rejects_invalid_yandex_phrase_fail_fast() -> None:
     router_mod = importlib.util.module_from_spec(spec)
     sys.modules["alice_tv_control_vision_pkg.router"] = router_mod
     spec.loader.exec_module(router_mod)
-    with pytest.raises(ValueError, match="Недопустимая фраза"):
+    try:
         router_mod.render_yandex_intents_block(
             enabled_commands=[],
             extra_scenarios=[("что происходит на камере столб (улица)", ())],
         )
+    except ValueError as err:
+        assert "Недопустимая фраза" in str(err)
+        return
+    raise AssertionError("Expected ValueError for invalid Yandex phrase")
 
