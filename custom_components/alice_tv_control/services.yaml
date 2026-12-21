@@ -137,3 +137,163 @@ get_voice_help:
       selector:
         entity:
           domain: media_player
+
+describe_camera:
+  name: Описать, что происходит на камере Frigate
+  description: Запрашивает живое описание камеры через штатный API Frigate GenAI (/api/chat/completion), возвращает текст и опционально озвучивает его на колонке.
+  fields:
+    camera:
+      name: Камера (ID Frigate или русский алиас)
+      required: true
+      selector:
+        text:
+    prompt:
+      name: Дополнительный вопрос (опционально)
+      required: false
+      selector:
+        text:
+    area_id:
+      name: Комната (area_id)
+      required: false
+      selector:
+        area:
+    speaker_entity_id:
+      name: Колонка (media_player) для озвучки
+      required: false
+      selector:
+        entity:
+          domain: media_player
+    announce:
+      name: Озвучить ответ на колонке
+      required: false
+      default: true
+      selector:
+        boolean:
+    show_on_tv:
+      name: Открыть камеру на ТВ комнаты
+      required: false
+      default: false
+      selector:
+        boolean:
+    stream:
+      name: Использовать потоковый SSE-режим Frigate
+      required: false
+      default: false
+      selector:
+        boolean:
+
+review_summary:
+  name: Сводка событий Frigate за период (ночь / час / сегодня)
+  description: Читает готовые описания событий из GET /api/review, нумерует их (#1..#N) в сессии комнаты, озвучивает сводку и отправляет список на экран ТВ.
+  fields:
+    period:
+      name: Период
+      required: false
+      default: night
+      selector:
+        select:
+          options:
+            - night
+            - last_hour
+            - today
+            - custom
+    after_ts:
+      name: Начало интервала (Unix timestamp, для custom)
+      required: false
+      selector:
+        number:
+          mode: box
+    before_ts:
+      name: Конец интервала (Unix timestamp, для custom)
+      required: false
+      selector:
+        number:
+          mode: box
+    camera:
+      name: Фильтр по камере (ID или алиас, опционально)
+      required: false
+      selector:
+        text:
+    severity:
+      name: Тип событий
+      required: false
+      default: alert
+      selector:
+        select:
+          options:
+            - alert
+            - detection
+            - all
+    labels:
+      name: Фильтр по объектам (например, person или car)
+      required: false
+      selector:
+        text:
+    limit:
+      name: Максимум событий
+      required: false
+      default: 5
+      selector:
+        number:
+          min: 1
+          max: 10
+    area_id:
+      name: Комната (area_id)
+      required: false
+      selector:
+        area:
+    speaker_entity_id:
+      name: Колонка (media_player) для озвучки
+      required: false
+      selector:
+        entity:
+          domain: media_player
+    announce:
+      name: Озвучить сводку на колонке
+      required: false
+      default: true
+      selector:
+        boolean:
+    show_on_tv:
+      name: Отправить список событий на ТВ
+      required: false
+      default: true
+      selector:
+        boolean:
+
+show_event:
+  name: Показать скриншот или включить запись события Frigate
+  description: Находит событие по номеру (#1..#N), 'last', 'next', 'prev' или event_id из сессии комнаты и отправляет медиа (snapshot/clip/vod) на ТВ с голосовой подсказкой.
+  fields:
+    ref:
+      name: Ссылка на событие (1..10, last, next, prev или event_id)
+      required: false
+      default: last
+      selector:
+        text:
+    mode:
+      name: Режим показа
+      required: false
+      default: clip
+      selector:
+        select:
+          options:
+            - snapshot
+            - clip
+    area_id:
+      name: Комната (area_id)
+      required: false
+      selector:
+        area:
+    speaker_entity_id:
+      name: Колонка (media_player) для озвучки
+      required: false
+      selector:
+        entity:
+          domain: media_player
+    announce:
+      name: Озвучить сопровождение на колонке
+      required: false
+      default: true
+      selector:
+        boolean:

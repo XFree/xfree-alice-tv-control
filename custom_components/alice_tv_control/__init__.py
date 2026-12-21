@@ -71,10 +71,12 @@ from .const import (
     CONF_WOL_MACS,
     CONF_YOUTUBE_ACTIVITY,
     ALL_CAMERA_ACTIONS,
+    CAM_ACT_SELECT_CAMERA,
     DATA_CAMERA_MANAGER,
     DATA_PANEL_REGISTERED,
     DATA_SKIP_NEXT_RELOAD,
     DATA_VIEWS_REGISTERED,
+    DATA_VISION_STORE,
     DEFAULT_CAMERAS_ENABLED,
     DEFAULT_CLOUD_SEEK_DELAY,
     DEFAULT_DEVICE_ALIASES,
@@ -98,16 +100,34 @@ from .const import (
     PANEL_URL_PATH,
     PLATFORM_MUSIC_ASSISTANT,
     SERVICE_CAMERA_ACTION,
+    SERVICE_DESCRIBE_CAMERA,
     SERVICE_EXECUTE_COMMAND,
     SERVICE_EXPORT_INTENTS,
     SERVICE_GET_VOICE_HELP,
+    SERVICE_REVIEW_SUMMARY,
+    SERVICE_SHOW_EVENT,
     SERVICE_SYNC_INTENTS,
     WAVE_MODE_TV_APP,
 )
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from .camera_manager import AliceCameraManager
 from .camera_views import register_camera_views
 from .cameras import match_camera_voice_command
 from .discovery import AreaMediaDiscovery, build_target_tv_from_entity, discover_room_media
+from .vision import (
+    EventSessionStore,
+    FrigateVisionAdapter,
+    FrigateVisionError,
+    TvOutput,
+    VisionAnswer,
+    VoiceOutput,
+    build_vision_intent_scenarios,
+    clean_for_tts,
+    format_event_media_for_voice,
+    format_events_for_voice,
+    match_vision_voice_command,
+    resolve_time_window,
+)
 from .voice_help import (
     HELP_CAT_ALL,
     HELP_COMMAND_CATEGORY,
@@ -1311,6 +1331,46 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 )
                 return
 
+            # Check Frigate GenAI vision & historical events voice commands
+            if not cam_manager.cameras:
+                await cam_manager.async_refresh_cameras()
+            vision_match = match_vision_voice_command(
+                text, _collect_vision_camera_aliases(cam_manager)
+            )
+            if vision_match:
+                eff_area = _speaker_area_id(hass, speaker_id)
+                if vision_match.service == "describe_camera":
+                    await _async_describe_camera(
+                        hass,
+                        camera=str(vision_match.params.get("camera") or ""),
+                        area_id=eff_area,
+                        speaker_id=speaker_id,
+                        announce=True,
+                        show_on_tv=False,
+                    )
+                elif vision_match.service == "review_summary":
+                    await _async_review_summary(
+                        hass,
+                        period=str(vision_match.params.get("period") or "night"),
+                        camera=vision_match.params.get("camera"),
+                        severity=str(vision_match.params.get("severity") or "alert"),
+                        labels=vision_match.params.get("labels"),
+                        area_id=eff_area,
+                        speaker_id=speaker_id,
+                        announce=True,
+                        show_on_tv=bool(vision_match.params.get("show_on_tv", True)),
+                    )
+                elif vision_match.service == "show_event":
+                    await _async_show_event(
+                        hass,
+                        ref=vision_match.params.get("ref", "last"),
+                        mode=str(vision_match.params.get("mode") or "clip"),
+                        area_id=eff_area,
+                        speaker_id=speaker_id,
+                        announce=True,
+                    )
+                return
+
         # Check dynamic cross-room push/pull phrases
         areas = discover_room_media(hass)
         handoff_specs = _get_handoff_room_specs(areas, entry)
@@ -1358,6 +1418,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_SYNC_INTENTS,
             SERVICE_CAMERA_ACTION,
             SERVICE_GET_VOICE_HELP,
+            SERVICE_DESCRIBE_CAMERA,
+            SERVICE_REVIEW_SUMMARY,
+            SERVICE_SHOW_EVENT,
         ):
             if hass.services.has_service(DOMAIN, svc):
                 hass.services.async_remove(DOMAIN, svc)
@@ -1375,6 +1438,278 @@ def _get_active_entry(hass: HomeAssistant) -> ConfigEntry | None:
 def _get_camera_manager(hass: HomeAssistant) -> AliceCameraManager | None:
     mgr = hass.data.get(DOMAIN, {}).get(DATA_CAMERA_MANAGER)
     return mgr if isinstance(mgr, AliceCameraManager) else None
+
+
+def _get_vision_store(hass: HomeAssistant) -> EventSessionStore:
+    domain_data = hass.data.setdefault(DOMAIN, {})
+    store = domain_data.get(DATA_VISION_STORE)
+    if not isinstance(store, EventSessionStore):
+        store = EventSessionStore()
+        domain_data[DATA_VISION_STORE] = store
+    return store
+
+
+def _collect_vision_camera_aliases(mgr: AliceCameraManager | None) -> list[tuple[str, str]]:
+    """Собирает пары `(camera_id, alias)` для распознавания и экспорта vision-интентов."""
+    if mgr is None:
+        return []
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for cam in mgr.cameras:
+        candidates = [cam.name, *cam.voice_phrases]
+        for raw in candidates:
+            alias = str(raw or "").strip()
+            if not alias:
+                continue
+            key = (cam.camera_id, alias.casefold().replace("ё", "е"))
+            if key in seen:
+                continue
+            seen.add(key)
+            pairs.append((cam.camera_id, alias))
+    return pairs
+
+
+def _resolve_vision_camera(mgr: AliceCameraManager | None, raw: str | None) -> str | None:
+    """Резолвит ID камеры Frigate по точному ID или русскому алиасу из AliceCameraManager."""
+    if not raw or not str(raw).strip():
+        return None
+    needle = str(raw).strip()
+    if mgr is None:
+        return needle
+    direct = mgr.get_camera(needle)
+    if direct is not None:
+        return direct.camera_id
+    low = needle.casefold().replace("ё", "е")
+    for cam in mgr.cameras:
+        if cam.name.casefold().replace("ё", "е") == low:
+            return cam.camera_id
+        for phrase in cam.voice_phrases:
+            if phrase.casefold().replace("ё", "е") == low:
+                return cam.camera_id
+    return needle
+
+
+def _build_vision_provider(hass: HomeAssistant) -> FrigateVisionAdapter:
+    """Создаёт FrigateVisionAdapter на основе настроек активного AliceCameraManager."""
+    mgr = _get_camera_manager(hass)
+    frigate_url = mgr.frigate_url if mgr is not None else ""
+    labels = {cam.camera_id: cam.name for cam in (mgr.cameras if mgr is not None else ())}
+    return FrigateVisionAdapter(
+        frigate_url=frigate_url,
+        session_getter=lambda: async_get_clientsession(hass),
+        camera_labels=labels,
+    )
+
+
+def _build_tv_output(hass: HomeAssistant, mgr: AliceCameraManager | None) -> TvOutput:
+    """Создаёт TvOutput, связанный с шиной HA и WebSocket-рассылкой AliceCameraManager."""
+    async def _open_live_cam(area_id: str | None, camera_id: str) -> None:
+        if mgr and mgr.enabled:
+            await mgr.async_execute_action(
+                action=CAM_ACT_SELECT_CAMERA,
+                area_id=area_id,
+                camera_id=camera_id,
+                from_voice=True,
+            )
+
+    push_fn = mgr.async_push_vision_display if (mgr and mgr.enabled) else None
+    return TvOutput(
+        fire_event_fn=hass.bus.async_fire,
+        open_live_camera_fn=_open_live_cam if (mgr and mgr.enabled) else None,
+        push_display_fn=push_fn,
+    )
+
+
+async def _async_describe_camera(
+    hass: HomeAssistant,
+    *,
+    camera: str | None,
+    prompt: str | None = None,
+    area_id: str | None = None,
+    speaker_id: str | None = None,
+    announce: bool = True,
+    show_on_tv: bool = False,
+    use_stream: bool = False,
+) -> dict[str, Any]:
+    """Запрашивает живое описание камеры у Frigate GenAI и отправляет в Voice/TV каналы."""
+    mgr = _get_camera_manager(hass)
+    cam_id = _resolve_vision_camera(mgr, camera)
+    if not cam_id:
+        return {"ok": False, "error": "camera_required"}
+
+    provider = _build_vision_provider(hass)
+    try:
+        if use_stream:
+            chunks: list[str] = []
+            tools: list[str] = []
+            async for ch in provider.stream_live(cam_id, prompt=prompt):
+                if ch.kind == "token":
+                    chunks.append(ch.text)
+                elif ch.kind == "status" and ch.tool_name:
+                    tools.append(ch.tool_name)
+                elif ch.kind == "error":
+                    raise FrigateVisionError(ch.text)
+            raw_txt = "".join(chunks).strip()
+            answer = VisionAnswer(
+                text=clean_for_tts(raw_txt),
+                raw_text=raw_txt,
+                camera=cam_id,
+                tool_calls=tuple(tools),
+            )
+        else:
+            answer = await provider.describe_live(cam_id, prompt=prompt)
+    except FrigateVisionError as err:
+        err_msg = f"Не удалось получить описание камеры: {err}"
+        if announce and speaker_id:
+            hass.async_create_task(_async_announce_on_speaker(hass, str(speaker_id), err_msg))
+        return {"ok": False, "camera": cam_id, "error": str(err)}
+
+    if announce and speaker_id:
+        voice_out = VoiceOutput(lambda spk, txt: _async_announce_on_speaker(hass, spk, txt))
+        hass.async_create_task(
+            voice_out.present_answer(answer, area_id=area_id, speaker_entity_id=str(speaker_id))
+        )
+    if show_on_tv:
+        tv_out = _build_tv_output(hass, mgr)
+        await tv_out.present_answer(answer, area_id=area_id, speaker_entity_id=speaker_id)
+    return {"ok": True, **answer.to_dict()}
+
+
+async def _async_review_summary(
+    hass: HomeAssistant,
+    *,
+    period: str = "night",
+    after_ts: float | None = None,
+    before_ts: float | None = None,
+    camera: str | None = None,
+    severity: str = "alert",
+    labels: list[str] | tuple[str, ...] | str | None = None,
+    limit: int = 5,
+    area_id: str | None = None,
+    speaker_id: str | None = None,
+    announce: bool = True,
+    show_on_tv: bool = True,
+) -> dict[str, Any]:
+    """Запрашивает список событий Frigate за период, сохраняет сессию и выводит на голос/ТВ."""
+    mgr = _get_camera_manager(hass)
+    win_after, win_before, period_label = resolve_time_window(
+        period,
+        after_ts=after_ts,
+        before_ts=before_ts,
+    )
+    cam_id = _resolve_vision_camera(mgr, camera)
+    norm_labels: tuple[str, ...] | None = None
+    if isinstance(labels, str) and labels.strip():
+        norm_labels = tuple(s.strip() for s in labels.split(",") if s.strip())
+    elif isinstance(labels, (list, tuple)):
+        cleaned = tuple(str(s).strip() for s in labels if str(s).strip())
+        norm_labels = cleaned or None
+
+    if norm_labels and "person" in {lbl.casefold() for lbl in norm_labels}:
+        if cam_id:
+            cam_rec = mgr.cameras.get(cam_id)
+            cam_title = cam_rec.display_name if cam_rec else cam_id
+            period_label = f"люди на камере {cam_title} {period_label}"
+        else:
+            period_label = f"люди на камерах {period_label}"
+
+    provider = _build_vision_provider(hass)
+    try:
+        events = await provider.list_events(
+            after_ts=win_after,
+            before_ts=win_before,
+            camera=cam_id,
+            severity=severity,
+            labels=norm_labels,
+            limit=limit,
+        )
+    except FrigateVisionError as err:
+        if announce and speaker_id:
+            hass.async_create_task(
+                _async_announce_on_speaker(hass, str(speaker_id), f"Не удалось получить события: {err}")
+            )
+        return {"ok": False, "error": str(err), "events": []}
+
+    store = _get_vision_store(hass)
+    numbered = store.save(area_id, events, period_label=period_label)
+    speech_text = format_events_for_voice(numbered, period_label=period_label)
+
+    if announce and speaker_id:
+        voice_out = VoiceOutput(lambda spk, txt: _async_announce_on_speaker(hass, spk, txt))
+        hass.async_create_task(
+            voice_out.present_event_list(
+                numbered,
+                period_label=period_label,
+                area_id=area_id,
+                speaker_entity_id=str(speaker_id),
+            )
+        )
+    if show_on_tv:
+        tv_out = _build_tv_output(hass, mgr)
+        await tv_out.present_event_list(
+            numbered,
+            period_label=period_label,
+            area_id=area_id,
+            speaker_entity_id=speaker_id,
+        )
+    return {
+        "ok": True,
+        "period_label": period_label,
+        "count": len(numbered),
+        "speech_text": speech_text,
+        "events": [ev.to_dict(index=idx) for idx, ev in numbered],
+    }
+
+
+async def _async_show_event(
+    hass: HomeAssistant,
+    *,
+    ref: int | str = "last",
+    mode: str = "clip",
+    area_id: str | None = None,
+    speaker_id: str | None = None,
+    announce: bool = True,
+) -> dict[str, Any]:
+    """Открывает скриншот или клип выбранного события на ТВ и озвучивает статус."""
+    mgr = _get_camera_manager(hass)
+    eff_mode = "snapshot" if str(mode or "clip") == "snapshot" else "clip"
+
+    store = _get_vision_store(hass)
+    resolved = store.resolve(area_id, ref)
+    if resolved is None:
+        msg = "Сначала запросите список событий, например: Алиса, что было ночью."
+        if announce and speaker_id:
+            hass.async_create_task(_async_announce_on_speaker(hass, str(speaker_id), msg))
+        return {"ok": False, "error": "event_not_found", "speech_text": msg}
+
+    idx, ev = resolved
+    speech_text = format_event_media_for_voice(idx, ev, mode=eff_mode)
+    if announce and speaker_id:
+        voice_out = VoiceOutput(lambda spk, txt: _async_announce_on_speaker(hass, spk, txt))
+        hass.async_create_task(
+            voice_out.present_event_media(
+                idx,
+                ev,
+                mode=eff_mode,
+                area_id=area_id,
+                speaker_entity_id=str(speaker_id),
+            )
+        )
+    tv_out = _build_tv_output(hass, mgr)
+    await tv_out.present_event_media(
+        idx,
+        ev,
+        mode=eff_mode,
+        area_id=area_id,
+        speaker_entity_id=speaker_id,
+    )
+    return {
+        "ok": True,
+        "index": idx,
+        "mode": eff_mode,
+        "speech_text": speech_text,
+        "event": ev.to_dict(index=idx),
+    }
 
 
 def _register_services(hass: HomeAssistant) -> None:
@@ -1407,7 +1742,7 @@ def _register_services(hass: HomeAssistant) -> None:
             timed_ptz=bool(call.data.get("timed", True)),
         )
 
-    async def _build_intents_payload(entry: ConfigEntry | None) -> tuple[str, int, int, int]:
+    async def _build_intents_payload(entry: ConfigEntry | None) -> tuple[str, int, int, int, int]:
         enabled = resolve_enabled_commands(
             entry.options.get(CONF_ENABLED_COMMANDS) if entry else None,
             voice_help_enabled=bool(
@@ -1428,6 +1763,7 @@ def _register_services(hass: HomeAssistant) -> None:
         handoff_specs = _get_handoff_room_specs(areas, entry)
 
         extra_cam_scenarios: list[tuple[str, tuple[str, ...]]] = []
+        vision_cnt = 0
         mgr = _get_camera_manager(hass)
         if mgr and (
             mgr.enabled
@@ -1437,6 +1773,20 @@ def _register_services(hass: HomeAssistant) -> None:
             cam_scenarios = await mgr.async_get_scenarios()
             extra_cam_scenarios = [(sc.primary, sc.extra) for sc in cam_scenarios]
 
+            # Добавляем голосовые сценарии Vision & событий (по 1 primary + extra_phrases)
+            # Предпочитаем чистую голосовую фразу камеры (voice_phrases[0]), чтобы не тянуть скобки/тире из UI-имени
+            cam_aliases = [
+                (cam.camera_id, (cam.voice_phrases[0] if cam.voice_phrases else cam.name))
+                for cam in mgr.cameras
+                if (cam.voice_phrases or cam.name)
+            ]
+            vision_scenarios = build_vision_intent_scenarios(cam_aliases)
+            for vsc in vision_scenarios:
+                phrases = [str(p).strip() for p in (vsc.get("phrases") or ()) if str(p).strip()]
+                if phrases:
+                    extra_cam_scenarios.append((phrases[0], tuple(phrases[1:])))
+                    vision_cnt += 1
+
         block = render_yandex_intents_block(
             enabled_commands=enabled,
             device_aliases=aliases,
@@ -1444,16 +1794,23 @@ def _register_services(hass: HomeAssistant) -> None:
             extra_scenarios=extra_cam_scenarios,
             allow_bare_power_intents=bare_power,
         )
-        return block, len(enabled), len(handoff_specs), len(extra_cam_scenarios)
+        return (
+            block,
+            len(enabled),
+            len(handoff_specs),
+            len(extra_cam_scenarios) - vision_cnt,
+            vision_cnt,
+        )
 
     async def _svc_export(call: ServiceCall) -> dict[str, Any]:
         entry = _get_active_entry(hass)
-        block, cmd_cnt, handoff_cnt, cam_cnt = await _build_intents_payload(entry)
+        block, cmd_cnt, handoff_cnt, cam_cnt, vision_cnt = await _build_intents_payload(entry)
         return {
             "yaml_block": block,
             "commands_count": cmd_cnt,
             "handoff_rooms_count": handoff_cnt,
             "camera_scenarios_count": cam_cnt,
+            "vision_scenarios_count": vision_cnt,
         }
 
     async def _svc_sync(call: ServiceCall) -> dict[str, Any]:
@@ -1464,7 +1821,7 @@ def _register_services(hass: HomeAssistant) -> None:
             or DEFAULT_INTENTS_FILE
         )
         full_path = Path(hass.config.path(rel_path))
-        block, cmd_cnt, handoff_cnt, cam_cnt = await _build_intents_payload(entry)
+        block, cmd_cnt, handoff_cnt, cam_cnt, vision_cnt = await _build_intents_payload(entry)
         await hass.async_add_executor_job(_write_merged_intents, full_path, block)
 
         reloaded = False
@@ -1478,6 +1835,7 @@ def _register_services(hass: HomeAssistant) -> None:
             "commands_count": cmd_cnt,
             "handoff_rooms_count": handoff_cnt,
             "camera_scenarios_count": cam_cnt,
+            "vision_scenarios_count": vision_cnt,
             "reloaded": reloaded,
         }
 
@@ -1490,6 +1848,44 @@ def _register_services(hass: HomeAssistant) -> None:
             msg = catalog.spoken_for(cat, short=_speaker_uses_povtori(hass, str(speaker_id)))
             hass.async_create_task(_async_announce_on_speaker(hass, str(speaker_id), msg))
         return catalog.to_dict(cat)
+
+    async def _svc_describe_camera(call: ServiceCall) -> dict[str, Any]:
+        return await _async_describe_camera(
+            hass,
+            camera=call.data.get("camera"),
+            prompt=call.data.get("prompt"),
+            area_id=call.data.get("area_id"),
+            speaker_id=call.data.get("speaker_entity_id"),
+            announce=bool(call.data.get("announce", True)),
+            show_on_tv=bool(call.data.get("show_on_tv", False)),
+            use_stream=bool(call.data.get("stream", False)),
+        )
+
+    async def _svc_review_summary(call: ServiceCall) -> dict[str, Any]:
+        return await _async_review_summary(
+            hass,
+            period=str(call.data.get("period") or "night"),
+            after_ts=call.data.get("after_ts"),
+            before_ts=call.data.get("before_ts"),
+            camera=call.data.get("camera"),
+            severity=str(call.data.get("severity") or "alert"),
+            labels=call.data.get("labels"),
+            limit=int(call.data.get("limit") or 5),
+            area_id=call.data.get("area_id"),
+            speaker_id=call.data.get("speaker_entity_id"),
+            announce=bool(call.data.get("announce", True)),
+            show_on_tv=bool(call.data.get("show_on_tv", True)),
+        )
+
+    async def _svc_show_event(call: ServiceCall) -> dict[str, Any]:
+        return await _async_show_event(
+            hass,
+            ref=call.data.get("ref", "last"),
+            mode=str(call.data.get("mode") or "clip"),
+            area_id=call.data.get("area_id"),
+            speaker_id=call.data.get("speaker_entity_id"),
+            announce=bool(call.data.get("announce", True)),
+        )
 
     hass.services.async_register(
         DOMAIN,
@@ -1541,6 +1937,59 @@ def _register_services(hass: HomeAssistant) -> None:
             {
                 vol.Optional("category", default=HELP_CAT_ALL): vol.In(VALID_HELP_CATEGORIES),
                 vol.Optional("speaker_entity_id"): str,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DESCRIBE_CAMERA,
+        _svc_describe_camera,
+        schema=vol.Schema(
+            {
+                vol.Required("camera"): str,
+                vol.Optional("prompt"): str,
+                vol.Optional("area_id"): str,
+                vol.Optional("speaker_entity_id"): str,
+                vol.Optional("announce", default=True): bool,
+                vol.Optional("show_on_tv", default=False): bool,
+                vol.Optional("stream", default=False): bool,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_REVIEW_SUMMARY,
+        _svc_review_summary,
+        schema=vol.Schema(
+            {
+                vol.Optional("period", default="night"): vol.In(("night", "last_hour", "today", "custom")),
+                vol.Optional("after_ts"): vol.Coerce(float),
+                vol.Optional("before_ts"): vol.Coerce(float),
+                vol.Optional("camera"): str,
+                vol.Optional("severity", default="alert"): vol.In(("alert", "detection", "all")),
+                vol.Optional("labels"): vol.Any(str, [str]),
+                vol.Optional("limit", default=5): vol.All(vol.Coerce(int), vol.Range(min=1, max=10)),
+                vol.Optional("area_id"): str,
+                vol.Optional("speaker_entity_id"): str,
+                vol.Optional("announce", default=True): bool,
+                vol.Optional("show_on_tv", default=True): bool,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SHOW_EVENT,
+        _svc_show_event,
+        schema=vol.Schema(
+            {
+                vol.Optional("ref", default="last"): vol.Any(int, str),
+                vol.Optional("mode", default="clip"): vol.In(("snapshot", "clip")),
+                vol.Optional("area_id"): str,
+                vol.Optional("speaker_entity_id"): str,
+                vol.Optional("announce", default=True): bool,
             }
         ),
         supports_response=SupportsResponse.OPTIONAL,

@@ -384,7 +384,13 @@ class AliceCameraManager:
         self._unsub_state_listener: Callable[[], None] | None = None
         self._last_live_by_session: dict[str, tuple[list[str], dict[str, str]]] = {}
         self._focused_camera_by_session: dict[str, str] = {}
+        self._vision_overlay_by_session: dict[str, tuple[float, dict[str, Any]]] = {}
         self.pairing = PairingStore()
+
+    @property
+    def cameras(self) -> tuple[CameraRecord, ...]:
+        """Публичный неизменяемый список обнаруженных камер Frigate."""
+        return tuple(self._cameras)
 
     @property
     def enabled(self) -> bool:
@@ -1628,6 +1634,100 @@ class AliceCameraManager:
         ws_msg = {"type": event_type, "payload": payload}
         for cl in list(self._ws_clients_by_session.get(session_id) or ()):
             self._enqueue_drop_oldest(cl.ctrl_q, ws_msg)
+
+    @staticmethod
+    def _rewrite_vision_event_urls(ev: dict[str, Any]) -> dict[str, Any]:
+        """Подменяет прямые URL Frigate на защищённые локальные HA-прокси URL для ТВ/WebView."""
+        out = dict(ev)
+        ev_id = str(out.get("event_id") or "").strip()
+        cam_id = str(out.get("camera") or "").strip()
+        start_ts = float(out.get("start_ts") or 0.0)
+        end_ts = float(out.get("end_ts") or (start_ts + 15.0))
+        snap_proxy = ""
+        clip_proxy = ""
+        if cam_id and ev_id:
+            q_cam = quote(cam_id, safe="")
+            q_id = quote(ev_id, safe="")
+            snap_proxy = f"/api/alice_tv_control/vision/review/{q_cam}/{q_id}/thumb.webp"
+            if start_ts > 0:
+                s_int = max(0, int(start_ts) - 2)
+                e_int = max(s_int + 5, int(end_ts) + 3)
+                clip_proxy = f"/api/alice_tv_control/vision/clip/{q_cam}/{s_int}/{e_int}.mp4"
+        elif cam_id:
+            q_cam = quote(cam_id, safe="")
+            snap_proxy = f"/api/alice_tv_control/cameras/snapshot/{q_cam}?h=480&q=75"
+
+        if snap_proxy:
+            out["snapshot_url"] = snap_proxy
+        if clip_proxy:
+            out["clip_url"] = clip_proxy
+        if isinstance(out.get("media"), dict):
+            media = dict(out["media"])
+            if snap_proxy:
+                media["snapshot_url"] = snap_proxy
+            if clip_proxy:
+                media["clip_url"] = clip_proxy
+            out["media"] = media
+        return out
+
+    def _prepare_vision_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Готовит копию payload vision_display с проксированными URL для браузера/ТВ."""
+        prepared = dict(payload)
+        if isinstance(prepared.get("events"), list):
+            prepared["events"] = [
+                self._rewrite_vision_event_urls(item) if isinstance(item, dict) else item
+                for item in prepared["events"]
+            ]
+        if isinstance(prepared.get("event"), dict):
+            prepared["event"] = self._rewrite_vision_event_urls(prepared["event"])
+        return prepared
+
+    def get_vision_overlay(
+        self, session_id: str, *, ttl_seconds: float = 1800.0
+    ) -> dict[str, Any] | None:
+        """Возвращает активный vision-оверлей сессии, если он не устарел."""
+        rec = self._vision_overlay_by_session.get(session_id)
+        if rec is None:
+            return None
+        ts, payload = rec
+        if (time.monotonic() - ts) > ttl_seconds:
+            self._vision_overlay_by_session.pop(session_id, None)
+            return None
+        return payload
+
+    def dismiss_vision_overlay(self, session_id: str) -> None:
+        """Закрывает активный vision-оверлей в указанной сессии и уведомляет клиентов."""
+        self._vision_overlay_by_session.pop(session_id, None)
+        self.broadcast(session_id, "vision_display", {"view": "dismiss"})
+
+    async def async_push_vision_display(
+        self, area_id: str | None, payload: dict[str, Any]
+    ) -> None:
+        """Публикует vision_display на ТВ и в активные веб-сессии комнаты (с пробуждением ТВ)."""
+        aid = (area_id or "").strip() or self.default_area_id()
+        tv_sid = f"tv:{aid}"
+        prepared = self._prepare_vision_payload(payload)
+        prepared["area_id"] = aid
+        now_mono = time.monotonic()
+
+        if prepared.get("view") == "dismiss":
+            self._vision_overlay_by_session.pop(tv_sid, None)
+        else:
+            self._vision_overlay_by_session[tv_sid] = (now_mono, prepared)
+
+        # Рассылаем на ТВ комнаты и во все открытые сессии этой комнаты (например, панель HA)
+        target_sids: set[str] = {tv_sid}
+        for sid, st in list(self._sessions.items()):
+            if st.area_id == aid:
+                target_sids.add(sid)
+        for sid in target_sids:
+            if prepared.get("view") != "dismiss":
+                self._vision_overlay_by_session[sid] = (now_mono, prepared)
+            self.broadcast(sid, "vision_display", prepared)
+
+        # Если ТВ в комнате ещё не открыл приложение камер — будим и запускаем APK
+        if prepared.get("view") != "dismiss" and self._session_client_count(tv_sid) <= 0:
+            await self._async_launch_tv_app(aid, mode="grid")
 
     def _broadcast_state(
         self, session_id: str, toast: str | None = None, *, open_presets: bool = False

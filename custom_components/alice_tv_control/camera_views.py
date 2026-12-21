@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+import re
 from typing import Any
 
 import aiohttp
@@ -29,6 +30,7 @@ from .const import (
     DEFAULT_CAMERAS_APK_URL,
     DOMAIN,
     PTZ_CAMERA_ACTIONS,
+    SERVICE_SHOW_EVENT,
     SERVICE_SYNC_INTENTS,
 )
 from .pairing import (
@@ -43,6 +45,8 @@ from .pairing import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+EVENT_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
 
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 ASSET_CONTENT_TYPES = {
@@ -230,7 +234,7 @@ class TvCamerasPageView(HomeAssistantView):
             "= " + json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/"),
             1,
         )
-        ver_suffix = "v=16"
+        ver_suffix = "v=17"
         if token:
             from urllib.parse import quote
             q_tok = quote(token, safe="")
@@ -424,6 +428,12 @@ class TvCamerasEventsView(HomeAssistantView):
                 mgr.build_state_payload(aid, session_id=sid), ensure_ascii=False
             )
             await response.write(f"event: state\ndata: {init_payload}\n\n".encode("utf-8"))
+            pending_vision = mgr.get_vision_overlay(sid)
+            if pending_vision:
+                v_payload = json.dumps(pending_vision, ensure_ascii=False)
+                await response.write(
+                    f"event: vision_display\ndata: {v_payload}\n\n".encode("utf-8")
+                )
 
             while True:
                 try:
@@ -930,11 +940,36 @@ class TvCamerasWsView(HomeAssistantView):
             )
             await _send_reply(req_id, ok=True, data=res)
 
+        async def _handle_vision_show_event(req_id: Any, data: dict[str, Any]) -> None:
+            ref = data.get("ref", "last")
+            mode = "snapshot" if str(data.get("mode") or "clip") == "snapshot" else "clip"
+            res = await hass.services.async_call(
+                DOMAIN,
+                SERVICE_SHOW_EVENT,
+                service_data={
+                    "ref": ref,
+                    "mode": mode,
+                    "area_id": aid,
+                    "announce": False,
+                },
+                blocking=True,
+                return_response=True,
+            )
+            await _send_reply(req_id, ok=True, data=res)
+
         try:
             init_payload = mgr.build_state_payload(aid, session_id=sid)
             await ws.send_str(
                 json.dumps({"type": "state", "payload": init_payload}, ensure_ascii=False)
             )
+            pending_vision = mgr.get_vision_overlay(sid)
+            if pending_vision:
+                await ws.send_str(
+                    json.dumps(
+                        {"type": "vision_display", "payload": pending_vision},
+                        ensure_ascii=False,
+                    )
+                )
 
             async for msg in ws:
                 if msg.type != aiohttp.WSMsgType.TEXT:
@@ -968,6 +1003,11 @@ class TvCamerasWsView(HomeAssistantView):
                     _spawn(_handle_sync_intents(req_id))
                 elif mtype == "probe_servers":
                     _spawn(_handle_probe_servers(req_id, data))
+                elif mtype == "vision_dismiss":
+                    mgr.dismiss_vision_overlay(sid)
+                    await _send_reply(req_id, ok=True, data={"ok": True})
+                elif mtype == "vision_show_event":
+                    _spawn(_handle_vision_show_event(req_id, data))
         except (asyncio.CancelledError, ConnectionResetError, aiohttp.ClientError):
             pass
         finally:
@@ -1146,6 +1186,101 @@ class TvCamerasPairQrView(HomeAssistantView):
         )
 
 
+class TvVisionEventSnapshotView(HomeAssistantView):
+    """Проксирует превью (WebP/JPEG) review-события Frigate для ТВ-оверлея и панели HA."""
+
+    url = "/api/alice_tv_control/vision/review/{camera}/{event_id}/thumb.webp"
+    name = "api:alice_tv_control:vision_review_thumb"
+    requires_auth = False
+
+    async def get(self, request: web.Request, camera: str, event_id: str) -> web.Response:
+        hass: HomeAssistant = request.app["hass"]
+        mgr = _get_manager(hass)
+        if not mgr:
+            return web.Response(status=503, text="disabled")
+        if not _authorize(request, mgr).ok:
+            return web.Response(status=403, text="Forbidden")
+        if not CAMERA_ID_RE.match(camera) or not EVENT_ID_RE.match(event_id):
+            return web.Response(status=400, text="invalid camera or event_id")
+
+        upstream = f"{mgr.frigate_url}/clips/review/thumb-{camera}-{event_id}.webp"
+        session = async_get_clientsession(hass)
+        try:
+            async with session.get(
+                upstream, timeout=aiohttp.ClientTimeout(total=8)
+            ) as resp:
+                if resp.status != 200:
+                    return web.Response(status=resp.status, text="review thumb unavailable")
+                data = await resp.read()
+                ctype = resp.headers.get("Content-Type", "image/webp").split(";")[0].strip()
+        except aiohttp.ClientError as err:
+            _LOGGER.debug("vision review thumb proxy %s/%s failed: %s", camera, event_id, err)
+            return web.Response(status=502, text="thumb upstream error")
+
+        return web.Response(
+            body=data,
+            content_type=ctype,
+            headers={"Cache-Control": "private, max-age=300"},
+        )
+
+
+class TvVisionEventClipView(HomeAssistantView):
+    """Проксирует MP4-клип Frigate по интервалу времени с поддержкой Range для HTML5 <video>."""
+
+    url = "/api/alice_tv_control/vision/clip/{camera}/{start_ts}/{end_ts}.mp4"
+    name = "api:alice_tv_control:vision_clip"
+    requires_auth = False
+
+    async def get(
+        self, request: web.Request, camera: str, start_ts: str, end_ts: str
+    ) -> web.StreamResponse:
+        hass: HomeAssistant = request.app["hass"]
+        mgr = _get_manager(hass)
+        if not mgr:
+            return web.Response(status=503, text="disabled")
+        if not _authorize(request, mgr).ok:
+            return web.Response(status=403, text="Forbidden")
+        if not CAMERA_ID_RE.match(camera):
+            return web.Response(status=400, text="invalid camera")
+        try:
+            s_int = int(start_ts)
+            e_int = int(end_ts)
+        except ValueError:
+            return web.Response(status=400, text="invalid timestamps")
+        if s_int <= 0 or e_int <= s_int or (e_int - s_int) > 1800:
+            return web.Response(status=400, text="invalid clip range")
+
+        upstream = f"{mgr.frigate_url}/api/{camera}/start/{s_int}/end/{e_int}/clip.mp4"
+        fwd_headers: dict[str, str] = {}
+        range_hdr = request.headers.get("Range")
+        if range_hdr:
+            fwd_headers["Range"] = range_hdr
+
+        timeout = aiohttp.ClientTimeout(total=None, connect=8, sock_read=30)
+        session = async_get_clientsession(hass)
+        try:
+            async with session.get(upstream, headers=fwd_headers, timeout=timeout) as resp:
+                if resp.status not in (200, 206):
+                    return web.Response(status=resp.status, text="clip unavailable")
+                out_headers = {
+                    "Content-Type": resp.headers.get("Content-Type", "video/mp4"),
+                    "Accept-Ranges": resp.headers.get("Accept-Ranges", "bytes"),
+                    "Cache-Control": "private, max-age=300",
+                    "X-Accel-Buffering": "no",
+                }
+                for h_name in ("Content-Length", "Content-Range"):
+                    if h_name in resp.headers:
+                        out_headers[h_name] = resp.headers[h_name]
+                out = web.StreamResponse(status=resp.status, headers=out_headers)
+                await out.prepare(request)
+                async for chunk in resp.content.iter_chunked(32768):
+                    if chunk:
+                        await out.write(chunk)
+                return out
+        except (asyncio.CancelledError, ConnectionResetError, aiohttp.ClientError):
+            return web.Response(status=499, text="closed")
+
+
 def register_camera_views(hass: HomeAssistant) -> None:
     """Register all TV camera HTTP/SSE/WS views once per HA lifetime."""
     hass.http.register_view(TvCamerasPageView())
@@ -1167,3 +1302,5 @@ def register_camera_views(hass: HomeAssistant) -> None:
     hass.http.register_view(TvCamerasWebRtcView())
     hass.http.register_view(TvCamerasMp4StreamView())
     hass.http.register_view(TvCamerasMosaicLayoutView())
+    hass.http.register_view(TvVisionEventSnapshotView())
+    hass.http.register_view(TvVisionEventClipView())

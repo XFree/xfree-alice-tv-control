@@ -391,12 +391,16 @@ SERVICE_EXPORT_INTENTS: Final = "export_yandex_intents"
 SERVICE_SYNC_INTENTS: Final = "sync_yandex_intents"
 SERVICE_CAMERA_ACTION: Final = "camera_action"
 SERVICE_GET_VOICE_HELP: Final = "get_voice_help"
+SERVICE_DESCRIBE_CAMERA: Final = "describe_camera"
+SERVICE_REVIEW_SUMMARY: Final = "review_summary"
+SERVICE_SHOW_EVENT: Final = "show_event"
 
 # Internal runtime storage keys inside hass.data[DOMAIN]
 DATA_VIEWS_REGISTERED: Final = "_views_registered"
 DATA_CAMERA_MANAGER: Final = "_camera_manager"
 DATA_SKIP_NEXT_RELOAD: Final = "_skip_next_reload"
 DATA_PANEL_REGISTERED: Final = "_panel_registered"
+DATA_VISION_STORE: Final = "_vision_store"
 
 PANEL_URL_PATH: Final = "alice-tv-cameras"
 

@@ -1,0 +1,133 @@
+/**
+ * Чистые рендер-функции представлений ТВ-оверлея Frigate GenAI (список событий, медиа, баннер).
+ */
+
+import { el } from "../ui/primitives.js";
+
+export function formatEventTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  try {
+    return new Date(n * 1000).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  } catch (_) {
+    return "";
+  }
+}
+
+export function renderLiveAnswerView(payload, { onClose }) {
+  const ans = payload.answer || {};
+  const banner = el("div", { class: "vision-live-banner" });
+  const header = el("div", { class: "vision-live-head" });
+  header.append(
+    el("span", { class: "vision-pill" }, "AI Обзор"),
+    el("span", { class: "vision-live-cam" }, ans.camera || ""),
+    el("button", { class: "vision-btn-close", type: "button", onClick: onClose }, "✕")
+  );
+  banner.append(header, el("div", { class: "vision-live-text" }, ans.text || ""));
+  return banner;
+}
+
+export function renderEventsListView(payload, { selectedIdx, urlBuilder, onSelectCard, onClose }) {
+  const events = Array.isArray(payload.events) ? payload.events : [];
+  const sheet = el("div", { class: "vision-sheet" });
+
+  const head = el("div", { class: "vision-header" });
+  const titleWrap = el("div", { class: "vision-title-wrap" });
+  titleWrap.append(
+    el("span", { class: "vision-pill" }, "События"),
+    el("h2", { class: "vision-title" }, `Сводка ${payload.period_label || "за ночь"}`),
+    el("span", { class: "vision-count" }, `${events.length}`)
+  );
+  head.append(titleWrap, el("button", { class: "vision-btn", type: "button", onClick: onClose }, "Закрыть"));
+  sheet.append(head);
+
+  if (events.length === 0) {
+    sheet.append(el("div", { class: "vision-empty" }, "За выбранный период значимых событий не зафиксировано. Всё спокойно."));
+  } else {
+    const grid = el("div", { class: "vision-events-grid" });
+    events.forEach((ev, i) => {
+      const idx = ev.index || i + 1;
+      const cls = `vision-card${i === selectedIdx ? " focused" : ""}${Number(ev.threat_level) >= 1 ? " threat" : ""}`;
+      const card = el("div", { class: cls, dataset: { idx: String(i) }, onClick: () => onSelectCard(i, idx) });
+
+      const mediaBox = el("div", { class: "vision-card-media" });
+      if (ev.snapshot_url) {
+        mediaBox.append(el("img", { src: urlBuilder(ev.snapshot_url), alt: ev.camera_label || ev.camera || "", loading: "eager" }));
+      }
+      mediaBox.append(el("span", { class: "vision-badge-num" }, `#${idx}`));
+      const tStr = formatEventTime(ev.start_ts);
+      if (tStr) mediaBox.append(el("span", { class: "vision-badge-time" }, tStr));
+
+      const info = el("div", { class: "vision-card-body" });
+      const meta = el("div", { class: "vision-card-meta" });
+      meta.append(el("span", { class: "vision-card-cam" }, ev.camera_label || ev.camera || ""));
+      if (Number(ev.threat_level) >= 1) meta.append(el("span", { class: "vision-badge-threat" }, "Внимание"));
+      info.append(meta, el("div", { class: "vision-card-summary" }, ev.short_summary || ev.title || "Событие"));
+      card.append(mediaBox, info);
+      grid.append(card);
+    });
+    sheet.append(grid);
+  }
+
+  const footer = el("div", { class: "vision-footer" });
+  footer.append(
+    el("span", { class: "vision-hint" }, payload.hint || "Скажи: «Алиса, включи запись 1» или выбери карточку пультом"),
+    el("span", { class: "vision-keys-hint" }, "OK — видео · Back — закрыть")
+  );
+  sheet.append(footer);
+  return sheet;
+}
+
+export function renderEventMediaView(payload, { hasList, urlBuilder, onSwitchMode, onBack, onClose }) {
+  const ev = payload.event || {};
+  const idx = payload.index || ev.index || 1;
+  const mode = payload.mode === "snapshot" ? "snapshot" : "clip";
+  const sheet = el("div", { class: "vision-sheet vision-media-sheet" });
+
+  const head = el("div", { class: "vision-header" });
+  const titleWrap = el("div", { class: "vision-title-wrap" });
+  const tStr = formatEventTime(ev.start_ts);
+  titleWrap.append(
+    el("span", { class: "vision-pill" }, `#${idx}`),
+    el("h2", { class: "vision-title" }, `${ev.camera_label || ev.camera || "Камера"}${tStr ? ` · ${tStr}` : ""}`)
+  );
+
+  const controls = el("div", { class: "vision-header-actions" });
+  if (mode === "snapshot" && ev.clip_url) {
+    controls.append(el("button", { class: "vision-btn vision-btn-primary", type: "button", onClick: () => onSwitchMode(idx, "clip") }, "▶ Включить запись"));
+  } else if (mode === "clip" && ev.snapshot_url) {
+    controls.append(el("button", { class: "vision-btn", type: "button", onClick: () => onSwitchMode(idx, "snapshot") }, "Скриншот"));
+  }
+  if (hasList) {
+    controls.append(el("button", { class: "vision-btn", type: "button", onClick: onBack }, "← К списку"));
+  }
+  controls.append(el("button", { class: "vision-btn", type: "button", onClick: onClose }, "Закрыть"));
+  head.append(titleWrap, controls);
+  sheet.append(head);
+
+  const stage = el("div", { class: "vision-media-stage" });
+  const renderSnapshotFallback = (notice = "") => {
+    stage.innerHTML = "";
+    if (ev.snapshot_url) {
+      stage.append(el("img", { class: "vision-media-img", src: urlBuilder(ev.snapshot_url), alt: ev.short_summary || "" }));
+    }
+    if (notice) stage.append(el("div", { class: "vision-media-notice" }, notice));
+  };
+
+  if (mode === "clip" && ev.clip_url) {
+    const video = el("video", { class: "vision-media-video", src: urlBuilder(ev.clip_url), controls: "", autoplay: "", playsinline: "" });
+    video.addEventListener("error", () => renderSnapshotFallback("Видеоклип недоступен — показан снимок события"));
+    stage.append(video);
+  } else {
+    renderSnapshotFallback();
+  }
+  sheet.append(stage);
+
+  const footer = el("div", { class: "vision-footer" });
+  footer.append(
+    el("span", { class: "vision-media-caption" }, ev.short_summary || ev.title || ""),
+    el("span", { class: "vision-hint" }, payload.hint || "Back — вернуться к списку")
+  );
+  sheet.append(footer);
+  return sheet;
+}

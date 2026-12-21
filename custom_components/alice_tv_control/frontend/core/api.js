@@ -76,13 +76,14 @@ export function resolveDeviceSessionId({ isNative, area, explicitSession = "" } 
 const TEXT_DECODER = typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null;
 
 export class CameraWsTransport {
-  constructor({ token = "", onOpen, onError, onState, onClose, onFrame }) {
+  constructor({ token = "", onOpen, onError, onState, onClose, onFrame, onVisionDisplay }) {
     this.token = token || "";
     this.onOpen = onOpen;
     this.onError = onError;
     this.onState = onState;
     this.onClose = onClose;
     this.onFrame = onFrame;
+    this.onVisionDisplay = onVisionDisplay;
     this.ws = null;
     this._area = "";
     this._sessionId = "";
@@ -175,6 +176,8 @@ export class CameraWsTransport {
     if (!msg || typeof msg !== "object") return;
     if (msg.type === "state") {
       if (this.onState) this.onState(msg.payload);
+    } else if (msg.type === "vision_display") {
+      if (this.onVisionDisplay) this.onVisionDisplay(msg.payload);
     } else if (msg.type === "close") {
       if (this.onClose) this.onClose(msg.payload);
     } else if (msg.type === "response" && msg.id != null) {
@@ -356,39 +359,31 @@ export class CameraApiClient {
 
   async syncIntents() {
     if (this.ws && this.ws.isOpen()) {
-      try {
-        const res = await this.ws.request("sync_intents", {});
-        return Boolean(res && res.ok);
-      } catch (_) {}
+      try { const res = await this.ws.request("sync_intents", {}); return Boolean(res && res.ok); } catch (_) {}
     }
-    const resp = await fetch(this.url("/api/alice_tv_control/cameras/sync_intents"), {
-      method: "POST",
-    });
+    const resp = await fetch(this.url("/api/alice_tv_control/cameras/sync_intents"), { method: "POST" });
     return resp.ok;
   }
 
   async probeServers({ frigate_url, go2rtc_url, mosaic_url } = {}) {
-    if (this.ws && this.ws.isOpen()) {
-      try {
-        return await this.ws.request("probe_servers", { frigate_url, go2rtc_url, mosaic_url }, 8000);
-      } catch (_) {}
-    }
-    return null;
+    if (!this.ws || !this.ws.isOpen()) return null;
+    try { return await this.ws.request("probe_servers", { frigate_url, go2rtc_url, mosaic_url }, 8000); } catch (_) { return null; }
   }
 
   async fetchMosaicLayout(layout = "auto", page = 1) {
     try {
-      const qs = new URLSearchParams({
-        layout: normalizeGridLayout(layout),
-        page: String(Math.max(1, Number(page) || 1)),
-      });
-      const resp = await fetch(
-        this.url(`/api/alice_tv_control/cameras/mosaic/layout?${qs.toString()}`)
-      );
+      const qs = new URLSearchParams({ layout: normalizeGridLayout(layout), page: String(Math.max(1, Number(page) || 1)) });
+      const resp = await fetch(this.url(`/api/alice_tv_control/cameras/mosaic/layout?${qs.toString()}`));
       return resp.ok ? await resp.json() : null;
-    } catch (err) {
-      console.warn("fetchMosaicLayout failed", err);
-      return null;
-    }
+    } catch (err) { console.warn("fetchMosaicLayout failed", err); return null; }
+  }
+
+  dismissVision() {
+    if (this.ws && this.ws.isOpen()) this.ws.send({ type: "vision_dismiss" });
+  }
+
+  async showVisionEvent(ref, mode = "clip") {
+    if (!this.ws || !this.ws.isOpen()) return null;
+    try { return await this.ws.request("vision_show_event", { ref, mode }, 8000); } catch (_) { return null; }
   }
 }

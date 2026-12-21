@@ -9,6 +9,7 @@ import "./components/camera-grid.js";
 import "./components/camera-fullscreen.js";
 import "./components/camera-settings.js";
 import "./components/install-prompt.js";
+import "./components/vision-overlay.js";
 
 const KEY_DOWN_MAP = {
   ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown",
@@ -104,6 +105,7 @@ export class AliceCameraApp extends BaseLightElement {
     this._fsEl = el("alice-camera-fullscreen", { id: "fullscreen-view" });
     this._settingsEl = el("alice-camera-settings", { id: "settings-view" });
     this._installPrompt = el("alice-install-prompt", { id: "install-prompt" });
+    this._visionEl = el("alice-vision-overlay", { id: "vision-overlay" });
     this._toastEl = el("div", { id: "toast", class: "toast hidden" });
 
     this._gridEl.configure({
@@ -166,17 +168,20 @@ export class AliceCameraApp extends BaseLightElement {
       },
     });
 
+    this._visionEl.configure({ urlBuilder: (p) => this._api.url(p), onDismiss: () => this._api.dismissVision(), onSelectEvent: (ref, mode) => this._api.showVisionEvent(ref, mode) });
+
     this._ws = new CameraWsTransport({
       token: this._boot.token || "",
       onOpen: () => this._header.sseDot.classList.add("online"),
       onError: () => this._header.sseDot.classList.remove("online"),
       onState: (payload) => this.applyServerPayload(payload),
+      onVisionDisplay: (payload) => this._visionEl.applyPayload(payload),
       onFrame: (cameraId, jpegBytes) => this._gridEl.handleSnapshotFrame(cameraId, jpegBytes),
       onClose: () => this._exitApp(true),
     });
     this._api.ws = this._ws;
 
-    this.append(this._header.root, this._gridEl, this._fsEl, this._settingsEl, this._installPrompt, this._toastEl);
+    this.append(this._header.root, this._gridEl, this._fsEl, this._settingsEl, this._installPrompt, this._visionEl, this._toastEl);
     this._tickClock();
     this.addTimer(setInterval(() => this._tickClock(), 1000));
   }
@@ -376,6 +381,7 @@ export class AliceCameraApp extends BaseLightElement {
 
   _handleTvKey(key, action = "down", isRepeat = false) {
     const k = String(key || "");
+    if (action === "down" && this._visionEl && this._visionEl.isOpen && this._visionEl.handleKey(k)) return true;
     if (action === "down" && this._installPrompt.isOpen) return this._installPrompt.handleKey(k);
     if (action === "down" && this._settingsEl.isOpen) return this._settingsEl.handleKey(k);
     if (this._state.mode === "fullscreen") return this._fsEl.handleKey(k, action, isRepeat);

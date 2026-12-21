@@ -170,16 +170,29 @@ def render_yandex_intents_block(
         )
     )
     chunk_size = max(1, int(max_phrases_per_scenario))
+    valid_phrase_re = re.compile(r"^[а-яА-ЯёЁa-zA-Z0-9 ]+$")
+
+    def _validate_phrase(raw: object) -> str:
+        """Fail-fast проверка фразы на соответствие правилам yandex_station_intents."""
+        phrase = str(raw or "").strip()
+        if not phrase:
+            return ""
+        if not valid_phrase_re.match(phrase):
+            raise ValueError(
+                f"Недопустимая фраза для yandex_station_intents: {phrase!r} "
+                "(разрешены только кириллица, латиница, цифры и пробелы)"
+            )
+        return phrase
 
     lines: list[str] = [MARKER_BEGIN]
     for cmd_id in active:
         spec = source.get(cmd_id)
         if not spec:
             continue
-        primary = str(spec.get("primary", "")).strip()
+        primary = _validate_phrase(spec.get("primary", ""))
         if not primary:
             continue
-        extras = [str(p).strip() for p in (spec.get("extra") or []) if str(p).strip()]
+        extras = [p for p in (_validate_phrase(x) for x in (spec.get("extra") or [])) if p]
         all_phrases = [primary, *extras]
         for idx in range(0, len(all_phrases), chunk_size):
             chunk = all_phrases[idx : idx + chunk_size]
@@ -192,18 +205,22 @@ def render_yandex_intents_block(
 
     if handoff_rooms:
         for scenario in build_room_handoff_scenarios(handoff_rooms):
-            lines.append(f"    {scenario.primary}:")
-            if scenario.extra:
+            head = _validate_phrase(scenario.primary)
+            if not head:
+                continue
+            lines.append(f"    {head}:")
+            tail = [p for p in (_validate_phrase(x) for x in (scenario.extra or ())) if p][: max(0, chunk_size - 1)]
+            if tail:
                 lines.append("      extra_phrases:")
-                for phrase in scenario.extra[: max(0, chunk_size - 1)]:
+                for phrase in tail:
                     lines.append(f"        - {phrase}")
 
     if extra_scenarios:
         for primary_raw, extras_raw in extra_scenarios:
-            head_str = str(primary_raw).strip()
+            head_str = _validate_phrase(primary_raw)
             if not head_str:
                 continue
-            tail_list = [str(p).strip() for p in (extras_raw or []) if str(p).strip()]
+            tail_list = [p for p in (_validate_phrase(x) for x in (extras_raw or [])) if p]
             combined = [head_str, *tail_list]
             for idx in range(0, len(combined), chunk_size):
                 chunk = combined[idx : idx + chunk_size]
