@@ -1,14 +1,11 @@
 import { BaseLightElement, defineElement } from "../core/wc.js";
 import { button, el, settingRow } from "../ui/primitives.js";
+import { renderHaConfigTab } from "./camera-settings-ha.js";
 import { buildSettingsRows } from "./camera-settings-rows.js";
 import { renderSettingsPicker } from "./settings-picker.js";
 
-const TABS = [
-  ["general", "Общие"],
-  ["cameras", "Камеры и потоки"],
-  ["app", "ТВ и Алиса"],
-  ["help", "Справка"],
-];
+const BASE_TABS = [["general", "Общие"], ["cameras", "Камеры и потоки"], ["app", "ТВ и Алиса"], ["help", "Справка"]];
+const HA_TABS = [["general", "Общие"], ["cameras", "Камеры и потоки"], ["ha_config", "Конфигуратор HA"], ["app", "ТВ и Алиса"], ["help", "Справка"]];
 
 export class AliceCameraSettings extends BaseLightElement {
   constructor() {
@@ -23,8 +20,41 @@ export class AliceCameraSettings extends BaseLightElement {
     this._pickerRow = null;
     this._pickerIndex = 0;
     this._rowsModel = [];
+    this._haUiState = { filter: "", expandedId: null, probe: null, probing: false };
     this._callbacks = {};
     this._built = false;
+  }
+
+  _tabs() {
+    return this._callbacks.isAdvancedAllowed && this._callbacks.isAdvancedAllowed() ? HA_TABS : BASE_TABS;
+  }
+
+  _rebuildTabs() {
+    if (!this._tabsEl) return;
+    const tabs = this._tabs();
+    if (!tabs.some(([id]) => id === this._tab)) {
+      this._tab = "general";
+      this._tabIndex = 0;
+    }
+    this._tabsEl.innerHTML = "";
+    tabs.forEach(([id, label], idx) => {
+      this._tabsEl.appendChild(
+        button({
+          text: label,
+          variant: "tab",
+          active: id === this._tab,
+          attrs: { dataset: { tab: id } },
+          onClick: () => {
+            this._tab = id;
+            this._tabIndex = idx;
+            this._rowIndex = 0;
+            this._pickerRow = null;
+            this._zone = "rows";
+            this.render();
+          },
+        })
+      );
+    });
   }
 
   configure(callbacks) {
@@ -40,68 +70,24 @@ export class AliceCameraSettings extends BaseLightElement {
     this.setAttribute("aria-modal", "true");
 
     this._statusPill = el("span", { class: "area-pill", id: "settings-status-pill" }, "Home Assistant");
-    this._tabsEl = el(
-      "aside",
-      { class: "settings-sidebar", id: "settings-tabs" },
-      TABS.map(([id, label], idx) =>
-        button({
-          text: label,
-          variant: "tab",
-          active: id === this._tab,
-          attrs: { dataset: { tab: id } },
-          onClick: () => {
-            this._tab = id;
-            this._tabIndex = idx;
-            this._rowIndex = 0;
-            this._pickerRow = null;
-            this._zone = "rows";
-            this.render();
-          },
-        })
-      )
-    );
+    this._tabsEl = el("aside", { class: "settings-sidebar", id: "settings-tabs" });
+    this._rebuildTabs();
     this._contentEl = el("div", { class: "settings-content", id: "settings-content" });
-    this._saveBtn = button({
-      text: "Сохранить и применить",
-      variant: "primary",
-      id: "btn-settings-save",
-      onClick: () => this._save(),
-    });
-    this._closeBtn = button({
-      text: "Закрыть",
-      variant: "secondary",
-      id: "btn-settings-close",
-      onClick: () => this.close(),
-    });
+    this._saveBtn = button({ text: "Сохранить и применить", variant: "primary", id: "btn-settings-save", onClick: () => this._save() });
+    this._closeBtn = button({ text: "Закрыть", variant: "secondary", id: "btn-settings-close", onClick: () => this.close() });
+    this._pickerBackdrop = el("div", { class: "picker-backdrop hidden", id: "settings-picker-backdrop", onClick: (ev) => { if (ev.target === this._pickerBackdrop) this._closePicker(); } });
 
-    this._pickerBackdrop = el("div", {
-      class: "picker-backdrop hidden",
-      id: "settings-picker-backdrop",
-      onClick: (ev) => {
-        if (ev.target === this._pickerBackdrop) {
-          this._closePicker();
-        }
-      },
-    });
-
-    this.appendChild(
-      el("div", { class: "settings-shell" }, [
-        el("div", { class: "settings-header" }, [
-          el("div", {}, [
-            el("h2", {}, "Настройки Alice TV Камеры"),
-            el(
-              "div",
-              { class: "settings-subtitle" },
-              "Пульт: ▲/▼ выбор · OK открыть список · ◀ вкладки · Back назад"
-            ),
-          ]),
-          this._statusPill,
-        ]),
-        el("div", { class: "settings-body" }, [this._tabsEl, this._contentEl]),
-        el("div", { class: "settings-footer", id: "settings-footer" }, [this._saveBtn, this._closeBtn]),
-        this._pickerBackdrop,
-      ])
-    );
+    this._subtitleEl = el("div", { class: "settings-subtitle" }, "Пульт: ▲/▼ выбор · OK открыть список · ◀ вкладки · Back назад");
+    this._shellEl = el("div", { class: "settings-shell" }, [
+      el("div", { class: "settings-header" }, [
+        el("div", {}, [el("h2", {}, "Настройки Alice TV Камеры"), this._subtitleEl]),
+        this._statusPill,
+      ]),
+      el("div", { class: "settings-body" }, [this._tabsEl, this._contentEl]),
+      el("div", { class: "settings-footer", id: "settings-footer" }, [this._saveBtn, this._closeBtn]),
+      this._pickerBackdrop,
+    ]);
+    this.appendChild(this._shellEl);
   }
 
   async open() {
@@ -113,6 +99,10 @@ export class AliceCameraSettings extends BaseLightElement {
     this._rowIndex = 0;
     this._pickerRow = null;
     this._pickerIndex = 0;
+    this._haUiState = { filter: "", expandedId: null, probe: null, probing: false, dirty: false, focusSelector: null };
+    this._statusPill.textContent = "Home Assistant";
+    this._statusPill.classList.remove("dirty");
+    this._rebuildTabs();
     this._pickerBackdrop.classList.add("hidden");
     this.classList.remove("hidden");
     this._contentEl.innerHTML = '<div class="setting-group-title">Загрузка настроек…</div>';
@@ -146,11 +136,7 @@ export class AliceCameraSettings extends BaseLightElement {
     this.render();
   }
 
-  _closePicker() {
-    this._pickerRow = null;
-    this._zone = "rows";
-    this.render();
-  }
+  _closePicker() { this._pickerRow = null; this._zone = "rows"; this.render(); }
 
   _renderPicker() {
     if (this._zone !== "picker" || !this._pickerRow) {
@@ -162,42 +148,50 @@ export class AliceCameraSettings extends BaseLightElement {
       backdropEl: this._pickerBackdrop,
       row: this._pickerRow,
       activeIndex: this._pickerIndex,
-      onSelect: (val) => {
-        if (this._pickerRow && this._pickerRow.setValue) {
-          this._pickerRow.setValue(val);
-        }
-        this._closePicker();
-      },
+      onSelect: (val) => { this._pickerRow?.setValue?.(val); this._closePicker(); },
     });
   }
 
-  async _save() {
-    if (!this._data || !this._callbacks.saveSettings) return;
+  _markDirty() {
+    this._haUiState.dirty = true;
+    this._statusPill.textContent = "Есть несохранённые изменения";
+    this._statusPill.classList.add("dirty");
+  }
+
+  async _save({ keepOpen = false } = {}) {
+    if (!this._data || !this._callbacks.saveSettings) return false;
     const g = this._data.general || {};
     const targetArea = g.area_id || this._callbacks.getArea();
     this._statusPill.textContent = "Сохранение…";
     try {
       const res = await this._callbacks.saveSettings(
-        {
-          general: { ...g, default_area: targetArea },
-          cameras: this._data.cameras,
-        },
+        { general: { ...g, default_area: targetArea }, cameras: this._data.cameras },
         targetArea
       );
       if (!res) {
         this._statusPill.textContent = "Ошибка сохранения";
         this._callbacks.onToast("Не удалось сохранить настройки");
-        return;
+        return false;
       }
+      this._haUiState.dirty = false;
+      this._statusPill.classList.remove("dirty");
       this._statusPill.textContent = "Сохранено";
+      if (keepOpen) {
+        if (res.settings) this._data = res.settings;
+        if (this._callbacks.onApplied) this._callbacks.onApplied(res);
+        this.render();
+        return true;
+      }
       this.isOpen = false;
       this.classList.add("hidden");
       if (this._callbacks.onApplied) this._callbacks.onApplied(res);
       else if (this._callbacks.onClosed) this._callbacks.onClosed();
       this._callbacks.onToast("Настройки сохранены в Home Assistant");
+      return true;
     } catch (_) {
       this._statusPill.textContent = "Ошибка сети";
       this._callbacks.onToast("Ошибка при сохранении");
+      return false;
     }
   }
 
@@ -209,19 +203,52 @@ export class AliceCameraSettings extends BaseLightElement {
     });
 
     const isNative = Boolean(this._callbacks.isNative && this._callbacks.isNative());
+    const isHaTab = this._tab === "ha_config";
+    if (this._shellEl) this._shellEl.classList.toggle("ha-wide", isHaTab);
+    if (this._subtitleEl) {
+      this._subtitleEl.textContent = isHaTab
+        ? "Конфигуратор HA: имена, голосовые алиасы, потоки go2rtc, порядок и PTZ · нажмите «Сохранить и применить»"
+        : "Пульт: ▲/▼ выбор · OK открыть список · ◀ вкладки · Back назад";
+    }
+    const onSyncIntents = async () => {
+      if (this._haUiState.dirty) {
+        const saved = await this._save({ keepOpen: true });
+        if (!saved) return;
+      }
+      this._callbacks.onToast("Синхронизация фраз Алисы…");
+      const ok = await this._callbacks.syncIntents();
+      this._callbacks.onToast(ok ? "Фразы Алисы синхронизированы" : "Ошибка синхронизации");
+    };
+    const onRefreshCameras = async () => {
+      await this._callbacks.refreshCameras();
+      await this.reload();
+      this._callbacks.onToast("Список камер обновлён");
+    };
+
+    if (isHaTab) {
+      this._rowsModel = [];
+      renderHaConfigTab({
+        container: this._contentEl,
+        data: this._data,
+        state: this._haUiState,
+        onProbeServers: (urls) => this._callbacks.probeServers && this._callbacks.probeServers(urls),
+        onRefreshCameras,
+        onSyncIntents,
+        onDirty: () => this._markDirty(),
+        onToast: (msg) => this._callbacks.onToast && this._callbacks.onToast(msg),
+        onRerender: () => this.render(),
+      });
+      this._saveBtn.classList.toggle("focused", this._zone === "footer" && this._footerIndex === 0);
+      this._closeBtn.classList.toggle("focused", this._zone === "footer" && this._footerIndex === 1);
+      this._renderPicker();
+      return;
+    }
+
     this._rowsModel = buildSettingsRows(this._tab, this._data, {
       isNative,
       onViewProfileChange: (v) => this._callbacks.onViewProfileChange?.(v),
-      onSyncIntents: async () => {
-        this._callbacks.onToast("Синхронизация фраз Алисы…");
-        const ok = await this._callbacks.syncIntents();
-        this._callbacks.onToast(ok ? "Фразы Алисы синхронизированы" : "Ошибка синхронизации");
-      },
-      onRefreshCameras: async () => {
-        await this._callbacks.refreshCameras();
-        await this.reload();
-        this._callbacks.onToast("Список камер обновлён");
-      },
+      onSyncIntents,
+      onRefreshCameras,
       onApkAction: () => {
         this.close();
         if (isNative && window.AliceTvCamerasApp && window.AliceTvCamerasApp.openSettings) {
@@ -313,14 +340,15 @@ export class AliceCameraSettings extends BaseLightElement {
     if (k === "Back" || k === "Escape") return this.close(), true;
 
     if (this._zone === "tabs") {
-      if (k === "ArrowUp") this._tabIndex = (this._tabIndex + TABS.length - 1) % TABS.length;
-      else if (k === "ArrowDown") this._tabIndex = (this._tabIndex + 1) % TABS.length;
+      const tabs = this._tabs();
+      if (k === "ArrowUp") this._tabIndex = (this._tabIndex + tabs.length - 1) % tabs.length;
+      else if (k === "ArrowDown") this._tabIndex = (this._tabIndex + 1) % tabs.length;
       else if ((k === "ArrowRight" || k === "Enter") && interactiveRows.length > 0) {
         this._zone = "rows";
         this._rowIndex = 0;
         return this.render(), true;
       }
-      this._tab = TABS[this._tabIndex][0];
+      this._tab = tabs[this._tabIndex][0];
       this._rowIndex = 0;
       return this.render(), true;
     }

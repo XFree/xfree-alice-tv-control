@@ -367,6 +367,15 @@ export class CameraApiClient {
     return resp.ok;
   }
 
+  async probeServers({ frigate_url, go2rtc_url, mosaic_url } = {}) {
+    if (this.ws && this.ws.isOpen()) {
+      try {
+        return await this.ws.request("probe_servers", { frigate_url, go2rtc_url, mosaic_url }, 8000);
+      } catch (_) {}
+    }
+    return null;
+  }
+
   async fetchMosaicLayout(layout = "auto", page = 1) {
     try {
       const qs = new URLSearchParams({

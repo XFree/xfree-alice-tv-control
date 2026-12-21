@@ -230,7 +230,7 @@ class TvCamerasPageView(HomeAssistantView):
             "= " + json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/"),
             1,
         )
-        ver_suffix = "v=15"
+        ver_suffix = "v=16"
         if token:
             from urllib.parse import quote
             q_tok = quote(token, safe="")
@@ -917,6 +917,19 @@ class TvCamerasWsView(HomeAssistantView):
                 req_id, ok=True, data={"ok": True, "result": res}
             )
 
+        async def _handle_probe_servers(req_id: Any, data: dict[str, Any]) -> None:
+            if not role_allows(auth.role, DEVICE_ROLE_PTZ):
+                await _send_reply(
+                    req_id, ok=False, error="forbidden: view-only device"
+                )
+                return
+            res = await mgr.async_probe_servers(
+                frigate_url=data.get("frigate_url"),
+                go2rtc_url=data.get("go2rtc_url"),
+                mosaic_url=data.get("mosaic_url"),
+            )
+            await _send_reply(req_id, ok=True, data=res)
+
         try:
             init_payload = mgr.build_state_payload(aid, session_id=sid)
             await ws.send_str(
@@ -953,6 +966,8 @@ class TvCamerasWsView(HomeAssistantView):
                     _spawn(_handle_save_settings(req_id, data))
                 elif mtype == "sync_intents":
                     _spawn(_handle_sync_intents(req_id))
+                elif mtype == "probe_servers":
+                    _spawn(_handle_probe_servers(req_id, data))
         except (asyncio.CancelledError, ConnectionResetError, aiohttp.ClientError):
             pass
         finally:

@@ -38,11 +38,14 @@ from .const import (
     CONF_CAMERAS_LIVE_HOLD_SECONDS,
     CONF_CAMERAS_LIVE_ROTATION_SECONDS,
     CONF_CAMERAS_MAX_LIVE_STREAMS,
+    CONF_CAMERAS_MOSAIC_URL,
     CONF_CAMERAS_PTZ_CONFIG,
     CONF_CAMERAS_PTZ_STEP_SECONDS,
     CONF_CAMERAS_PTZ_ZOOM_SCALING,
     CONF_CAMERAS_SIDEBAR_PANEL,
     CONF_CAMERAS_VOICE_RESPONSES,
+    CONF_FRIGATE_URL,
+    CONF_GO2RTC_URL,
     DANGEROUS_ASECAM_PRESETS,
     DEFAULT_CAMERA_ALIASES,
     DEFAULT_CAMERA_PTZ_CONFIG,
@@ -166,6 +169,7 @@ class CameraPtzInfo:
     track_off_preset: str | None = None
     autofocus_preset: str | None = None
     presets: tuple[PtzPresetSpec, ...] = ()
+    raw_presets: tuple[str, ...] = ()
 
     @property
     def is_ptz(self) -> bool:
@@ -204,6 +208,8 @@ class CameraRecord:
     grid_policy: str = GRID_POLICY_AUTO
     detect_enabled: bool = True
     motion_enabled: bool = True
+    hidden: bool = False
+    order: int | None = None
 
     def __post_init__(self) -> None:
         if self.streams is None:
@@ -215,6 +221,8 @@ class CameraRecord:
             "entity_id": self.entity_id,
             "name": self.name,
             "enabled": self.enabled,
+            "hidden": self.hidden,
+            "order": self.order,
             "main_stream": self.main_stream,
             "sub_stream": self.sub_stream,
             "default_quality": self.default_quality,
@@ -480,6 +488,7 @@ def _build_ptz_info(
         track_off_preset=track_off,
         autofocus_preset=autofocus_preset,
         presets=tuple(mapped_specs),
+        raw_presets=tuple(safe_raw_presets[:64]),
     )
 
 
@@ -549,6 +558,8 @@ def parse_frigate_cameras(
             else True
         )
         grid_policy = GRID_POLICY_AUTO
+        cam_hidden = False
+        cam_order: int | None = None
 
         alias_entry = merged_aliases.get(cam_id_str)
         if isinstance(alias_entry, Mapping):
@@ -565,6 +576,12 @@ def parse_frigate_cameras(
                 sub_stream = str(alias_entry["sub_stream"]).strip()
             if "grid_policy" in alias_entry:
                 grid_policy = normalize_grid_policy(alias_entry.get("grid_policy"))
+            cam_hidden = bool(alias_entry.get("hidden", False))
+            if alias_entry.get("order") is not None:
+                try:
+                    cam_order = max(0, int(alias_entry["order"]))
+                except (TypeError, ValueError):
+                    cam_order = None
         elif isinstance(alias_entry, str) and alias_entry.strip():
             display_name = alias_entry.strip()
             voice_phrases = (display_name.casefold(),)
@@ -589,13 +606,17 @@ def parse_frigate_cameras(
                 grid_policy=grid_policy,
                 detect_enabled=detect_enabled,
                 motion_enabled=motion_enabled,
+                hidden=cam_hidden,
+                order=cam_order,
             )
         )
 
-    # Enabled cameras first (PTZ prioritized), disabled cameras at the end when shown
+    # Сначала включённые камеры; ручной order имеет приоритет, далее PTZ и алфавит
     records.sort(
         key=lambda c: (
             0 if c.enabled else 1,
+            0 if c.order is not None else 1,
+            c.order if c.order is not None else 0,
             0 if c.ptz.is_ptz else 1,
             c.name.casefold(),
         )
@@ -1214,6 +1235,15 @@ def merge_settings_into_options(
             opts[CONF_CAMERAS_PTZ_ZOOM_SCALING] = bool(general["ptz_zoom_scaling"])
         if "default_area" in general:
             opts[CONF_CAMERAS_DEFAULT_AREA] = str(general.get("default_area") or "").strip()
+        for key, conf_key in (
+            ("frigate_url", CONF_FRIGATE_URL),
+            ("go2rtc_url", CONF_GO2RTC_URL),
+            ("mosaic_url", CONF_CAMERAS_MOSAIC_URL),
+        ):
+            if key in general:
+                raw_u = str(general.get(key) or "").strip().rstrip("/")
+                if not raw_u or raw_u.startswith(("http://", "https://")):
+                    opts[conf_key] = raw_u
 
     cam_updates = payload.get("cameras")
     if isinstance(cam_updates, Sequence) and not isinstance(cam_updates, (str, bytes)):
@@ -1271,9 +1301,46 @@ def merge_settings_into_options(
                 elif gp == GRID_POLICY_AUTO:
                     entry_alias["grid_policy"] = GRID_POLICY_AUTO
 
+            if "phrases" in item:
+                raw_ph = item.get("phrases")
+                if isinstance(raw_ph, str):
+                    ph_items = [p.strip() for p in raw_ph.split(",") if p.strip()]
+                elif isinstance(raw_ph, Sequence):
+                    ph_items = [str(p).strip() for p in raw_ph if str(p).strip()]
+                else:
+                    ph_items = []
+                # Сохраняем порядок и убираем дубликаты без учёта регистра
+                seen_ph: set[str] = set()
+                uniq_ph: list[str] = []
+                for p in ph_items:
+                    low = p.casefold()
+                    if low not in seen_ph:
+                        seen_ph.add(low)
+                        uniq_ph.append(p)
+                entry_alias["phrases"] = uniq_ph
+
+            if "hidden" in item:
+                if bool(item.get("hidden")):
+                    entry_alias["hidden"] = True
+                else:
+                    entry_alias.pop("hidden", None)
+
+            if "order" in item:
+                raw_ord = item.get("order")
+                if raw_ord is None or raw_ord == "":
+                    entry_alias.pop("order", None)
+                else:
+                    try:
+                        entry_alias["order"] = max(0, int(raw_ord))
+                    except (TypeError, ValueError):
+                        pass
+
             aliases_cfg[cid] = entry_alias
 
-            if "auto_return_seconds" in item or "home_preset" in item:
+            if any(
+                k in item
+                for k in ("auto_return_seconds", "home_preset", "autofocus_preset", "presets")
+            ):
                 entry_ptz = dict(ptz_cfg.get(cid) or {})
                 if "auto_return_seconds" in item:
                     try:
@@ -1288,6 +1355,47 @@ def merge_settings_into_options(
                         entry_ptz["home_preset"] = hp
                     elif not hp:
                         entry_ptz.pop("home_preset", None)
+                if "autofocus_preset" in item:
+                    afp = str(item.get("autofocus_preset") or "").strip()
+                    if afp and afp.casefold() not in DANGEROUS_ASECAM_PRESETS:
+                        entry_ptz["autofocus_preset"] = afp
+                    elif not afp:
+                        entry_ptz.pop("autofocus_preset", None)
+                if "presets" in item and isinstance(item.get("presets"), Sequence) and not isinstance(item.get("presets"), (str, bytes)):
+                    # Сохраняем script из прежней конфигурации пресетов, если он был задан
+                    prev_scripts: dict[str, str] = {}
+                    for prev_p in entry_ptz.get("presets") or []:
+                        if isinstance(prev_p, Mapping) and prev_p.get("id") and prev_p.get("script"):
+                            prev_scripts[str(prev_p["id"]).strip()] = str(prev_p["script"]).strip()
+                    clean_presets: list[dict[str, Any]] = []
+                    seen_pids: set[str] = set()
+                    for p in item["presets"]:
+                        if not isinstance(p, Mapping):
+                            continue
+                        pid = str(p.get("id") or "").strip()
+                        if not pid or pid in seen_pids or pid.casefold() in DANGEROUS_ASECAM_PRESETS:
+                            continue
+                        seen_pids.add(pid)
+                        p_obj: dict[str, Any] = {
+                            "id": pid,
+                            "label": str(p.get("label") or pid).strip(),
+                        }
+                        role_val = str(p.get("role") or "").strip()
+                        if role_val:
+                            p_obj["role"] = role_val
+                        raw_v = p.get("voice")
+                        if isinstance(raw_v, str):
+                            v_list = [v.strip() for v in raw_v.split(",") if v.strip()]
+                        elif isinstance(raw_v, Sequence):
+                            v_list = [str(v).strip() for v in raw_v if str(v).strip()]
+                        else:
+                            v_list = []
+                        if v_list:
+                            p_obj["voice"] = v_list
+                        if pid in prev_scripts:
+                            p_obj["script"] = prev_scripts[pid]
+                        clean_presets.append(p_obj)
+                    entry_ptz["presets"] = clean_presets
                 if entry_ptz:
                     ptz_cfg[cid] = entry_ptz
 

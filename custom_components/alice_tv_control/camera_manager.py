@@ -988,9 +988,11 @@ class AliceCameraManager:
                 ptz_cfg=ptz_cfg if isinstance(ptz_cfg, dict) else None,
                 default_fullscreen_quality=self.default_fullscreen_quality,
             )
-            records = (
-                [r for r in all_records if r.enabled] if self.hide_disabled else list(all_records)
-            )
+            records = [
+                r
+                for r in all_records
+                if not r.hidden and (r.enabled or not self.hide_disabled)
+            ]
             self._all_cameras = all_records
             self._cameras = records
             self._scenarios = build_camera_intent_scenarios(
@@ -1062,7 +1064,10 @@ class AliceCameraManager:
                 {
                     "camera_id": cam.camera_id,
                     "name": cam.name,
+                    "phrases": list(cam.voice_phrases),
                     "enabled": cam.enabled,
+                    "hidden": cam.hidden,
+                    "order": cam.order,
                     "default_quality": override_q,
                     "effective_quality": cam.default_quality,
                     "main_stream": cam.main_stream,
@@ -1072,8 +1077,12 @@ class AliceCameraManager:
                     "motion_enabled": cam.motion_enabled,
                     "stream_choices": stream_choices,
                     "is_ptz": cam.ptz.is_ptz,
+                    "has_ptz_zoom": cam.ptz.has_zoom,
+                    "has_ptz_focus": cam.ptz.has_focus,
                     "auto_return_seconds": cam.ptz.auto_return_seconds,
                     "home_preset": cam.ptz.home_preset or "",
+                    "autofocus_preset": cam.ptz.autofocus_preset or "",
+                    "raw_presets": list(cam.ptz.raw_presets),
                     "presets": [p.to_dict() for p in cam.ptz.presets],
                 }
             )
@@ -1106,7 +1115,10 @@ class AliceCameraManager:
                 "voice_responses": self.voice_responses,
                 "ptz_step_seconds": self.ptz_step_seconds,
                 "ptz_zoom_scaling": self.ptz_zoom_scaling,
+                "frigate_url": self.frigate_url,
+                "go2rtc_url": self.go2rtc_url,
                 "mosaic_url": self.mosaic_url,
+                "frigate_error": self._last_error or "",
             },
             "areas": area_list,
             "go2rtc_streams": go2rtc_streams,
@@ -1156,6 +1168,73 @@ class AliceCameraManager:
             "state": self.build_state_payload(aid, session_id=sid),
             "settings": await self.async_get_settings_payload(aid),
         }
+
+    async def async_probe_servers(
+        self,
+        *,
+        frigate_url: str | None = None,
+        go2rtc_url: str | None = None,
+        mosaic_url: str | None = None,
+    ) -> dict[str, Any]:
+        """Проверить доступность Frigate, go2rtc и Mosaic Proxy по заданным URL."""
+        f_url = (frigate_url if frigate_url is not None else self.frigate_url).strip().rstrip("/")
+        g_url = (go2rtc_url if go2rtc_url is not None else self.go2rtc_url).strip().rstrip("/")
+        m_url = (mosaic_url if mosaic_url is not None else self.mosaic_url).strip().rstrip("/")
+        session = async_get_clientsession(self.hass)
+        timeout = aiohttp.ClientTimeout(total=4)
+
+        async def _probe_frigate() -> dict[str, Any]:
+            if not f_url:
+                return {"ok": False, "detail": "URL не задан"}
+            try:
+                async with session.get(f"{f_url}/api/config", timeout=timeout) as resp:
+                    if resp.status != 200:
+                        return {"ok": False, "detail": f"HTTP {resp.status}"}
+                    data = await resp.json()
+                    cams = data.get("cameras") if isinstance(data, dict) else {}
+                    cnt = len(cams) if isinstance(cams, dict) else 0
+                    return {"ok": True, "detail": f"OK · {cnt} камер"}
+            except Exception as err:  # noqa: BLE001
+                return {"ok": False, "detail": str(err)[:80]}
+
+        async def _probe_go2rtc() -> dict[str, Any]:
+            if not g_url:
+                return {"ok": False, "detail": "URL не задан"}
+            try:
+                async with session.get(f"{g_url}/api/streams", timeout=timeout) as resp:
+                    if resp.status != 200:
+                        return {"ok": False, "detail": f"HTTP {resp.status}"}
+                    data = await resp.json()
+                    cnt = len(data) if isinstance(data, dict) else 0
+                    return {"ok": True, "detail": f"OK · {cnt} потоков"}
+            except Exception as err:  # noqa: BLE001
+                return {"ok": False, "detail": str(err)[:80]}
+
+        async def _probe_mosaic() -> dict[str, Any]:
+            if not m_url:
+                return {"ok": False, "detail": "не используется"}
+            try:
+                async with session.get(f"{m_url}/api/health", timeout=timeout) as resp:
+                    if resp.status != 200:
+                        return {"ok": False, "detail": f"HTTP {resp.status}"}
+                    data = await resp.json()
+                    if not isinstance(data, dict):
+                        return {"ok": False, "detail": "неверный ответ"}
+                    ver = str(data.get("version") or "").strip()
+                    gpu = str(data.get("gpu_backend") or data.get("backend") or "").strip()
+                    parts = ["OK"]
+                    if ver:
+                        parts.append(f"v{ver}")
+                    if gpu:
+                        parts.append(gpu)
+                    return {"ok": True, "detail": " · ".join(parts)}
+            except Exception as err:  # noqa: BLE001
+                return {"ok": False, "detail": str(err)[:80]}
+
+        f_res, g_res, m_res = await asyncio.gather(
+            _probe_frigate(), _probe_go2rtc(), _probe_mosaic()
+        )
+        return {"frigate": f_res, "go2rtc": g_res, "mosaic": m_res}
 
     async def async_get_scenarios(self) -> list[CameraIntentScenario]:
         if not self.enabled:
