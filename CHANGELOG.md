@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.7] - 2026-12-21
+
+- **Отслеживание обновлений XFree Frigate Mosaic Proxy на экране «Обновления» Home Assistant:**
+  - Добавлена нативная платформа `update` (`update.xfree_frigate_mosaic_proxy`), которая сравнивает установленную версию прокси из `GET {mosaic_url}/api/health` с последним релизом `XFree/xfree-frigate-mosaic-proxy` на GitHub и отображает доступные обновления вместе с release notes прямо на системном экране «Обновления» HA.
+
 ## [0.8.6] - 2026-12-21
 
 - **Мгновенное открытие отдельной камеры из сетки (Hero Zoom-In + быстрый WebRTC):**

@@ -10,6 +10,7 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
 from homeassistant.core import Event, HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -1328,6 +1329,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(hass.bus.async_listen(EVENT_YANDEX_INTENT, _handle_yandex_intent))
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
 
+    await hass.config_entries.async_forward_entry_setups(entry, [Platform.UPDATE])
     _register_services(hass)
     return True
 
@@ -1340,6 +1342,7 @@ async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
+    unload_ok = await hass.config_entries.async_unload_platforms(entry, [Platform.UPDATE])
     domain_data = hass.data.get(DOMAIN, {})
     domain_data.pop(entry.entry_id, None)
     mgr = domain_data.pop(DATA_CAMERA_MANAGER, None)
@@ -1358,7 +1361,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ):
             if hass.services.has_service(DOMAIN, svc):
                 hass.services.async_remove(DOMAIN, svc)
-    return True
+    return unload_ok
 
 
 def _get_active_entry(hass: HomeAssistant) -> ConfigEntry | None:
