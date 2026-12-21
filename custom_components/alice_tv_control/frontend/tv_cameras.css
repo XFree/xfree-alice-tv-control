@@ -493,7 +493,7 @@ body {
 
 .video-stage video.stream-active {
   opacity: 1;
-  z-index: 2;
+  z-index: 3;
 }
 
 .video-stage video.stream-staging {
@@ -503,7 +503,16 @@ body {
 }
 
 .video-stage img {
+  z-index: 3;
+}
+
+.video-stage canvas.hero-preview-canvas {
+  position: absolute;
   z-index: 2;
+  display: block;
+  pointer-events: none;
+  will-change: transform, opacity;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
 }
 
 .stream-loading {
@@ -515,6 +524,16 @@ body {
   border: 1px solid var(--border);
   font-size: 18px;
   font-weight: 600;
+  transition: transform 0.2s ease, opacity 0.2s ease;
+}
+
+.stream-loading.over-preview {
+  bottom: 28px;
+  padding: 8px 16px;
+  font-size: 14px;
+  background: rgba(12, 18, 30, 0.72);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 .fs-hud {

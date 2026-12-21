@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+import json
 import logging
 from pathlib import Path
 import time
 from typing import Any
+from urllib.parse import quote
 import yaml
 
 import aiohttp
@@ -211,6 +213,100 @@ def _prefer_tcp_candidates(sdp_text: str) -> str:
         for line in sdp_text.splitlines()
     )
     return _strip_udp_candidates(sdp_text) if has_tcp else sdp_text
+
+
+def _merge_ice_candidates(sdp_text: str, candidates: list[str]) -> str:
+    """Вклеивает собранные через WS ICE-кандидаты в SDP answer без дубликатов."""
+    if not candidates:
+        return sdp_text
+    sep = "\r\n" if "\r\n" in sdp_text else "\n"
+    lines = sdp_text.splitlines()
+    existing = set(lines)
+    added: list[str] = []
+    for raw in candidates:
+        cand = str(raw or "").strip()
+        if not cand:
+            continue
+        line = cand if cand.startswith("a=") else f"a={cand}"
+        if line not in existing:
+            existing.add(line)
+            added.append(line)
+    if not added:
+        return sdp_text
+    insert_at = len(lines)
+    for idx, line in enumerate(lines):
+        if line.strip() == "a=end-of-candidates":
+            insert_at = idx
+            break
+    merged = lines[:insert_at] + added + lines[insert_at:]
+    trailing = sep if sdp_text.endswith(("\r", "\n")) else ""
+    return sep.join(merged) + trailing
+
+
+async def _exchange_webrtc_via_ws(
+    session: aiohttp.ClientSession,
+    base_url: str,
+    stream: str,
+    offer_sdp: str,
+    *,
+    answer_timeout: float = 4.0,
+    gather_timeout: float = 0.35,
+    idle_after_cand: float = 0.09,
+) -> tuple[int, str] | None:
+    """Быстрый WebRTC-сигналинг через /api/ws go2rtc (убирает 5 с таймаут HTTP POST)."""
+    ws_url = f"{base_url.rstrip('/')}/api/ws?src={quote(stream, safe='')}"
+    try:
+        async with session.ws_connect(ws_url, timeout=5.0) as ws:
+            await ws.send_json({"type": "webrtc/offer", "value": offer_sdp})
+            answer: str | None = None
+            candidates: list[str] = []
+            start_ts = time.monotonic()
+            answer_ts: float | None = None
+            last_cand_ts: float | None = None
+
+            while True:
+                now = time.monotonic()
+                if answer is None:
+                    rem = (start_ts + answer_timeout) - now
+                else:
+                    hard_rem = (answer_ts + gather_timeout) - now
+                    if last_cand_ts is not None:
+                        rem = min(hard_rem, (last_cand_ts + idle_after_cand) - now)
+                    else:
+                        rem = hard_rem
+                if rem <= 0:
+                    break
+                try:
+                    msg = await ws.receive(timeout=rem)
+                except asyncio.TimeoutError:
+                    break
+                if msg.type != aiohttp.WSMsgType.TEXT:
+                    break
+                try:
+                    data = json.loads(msg.data)
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(data, dict):
+                    continue
+                mtype = data.get("type")
+                val = str(data.get("value") or "")
+                if mtype == "webrtc/answer" and val:
+                    answer = val
+                    answer_ts = time.monotonic()
+                elif mtype == "webrtc/candidate":
+                    if val:
+                        candidates.append(val)
+                        last_cand_ts = time.monotonic()
+                    elif answer is not None:
+                        break
+                elif mtype == "error":
+                    return (404 if "not found" in val.lower() else 502), val
+            if answer:
+                return 201, _merge_ice_candidates(answer, candidates)
+            return None
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("go2rtc WS WebRTC exchange fallback for %s: %s", stream, err)
+        return None
 
 
 @dataclass(slots=True, eq=False)
@@ -1402,18 +1498,31 @@ class AliceCameraManager:
         """Proxy WebRTC SDP exchange to go2rtc (or GPU mosaic) enforcing ICE-TCP on LAN/mosaic."""
         is_mosaic = stream == "mosaic_grid" or stream.startswith("mosaic_")
         force_tcp = (not is_external) or (is_mosaic and not self._mosaic_external_webrtc)
+        is_sdp = "sdp" in content_type.lower()
+        offer_text = raw_body.decode("utf-8", errors="replace") if is_sdp else ""
+        if force_tcp and is_sdp:
+            offer_text = _strip_udp_candidates(offer_text)
+        forward_body = offer_text.encode("utf-8") if is_sdp else raw_body
+        session = async_get_clientsession(self.hass)
+
+        # Для одиночных камер используем быстрый WS-сигналинг go2rtc (~0.12 с вместо 5 с HTTP POST)
+        if not is_mosaic and is_sdp and offer_text:
+            ws_res = await _exchange_webrtc_via_ws(session, self.go2rtc_url, stream, offer_text)
+            if ws_res is not None:
+                ws_status, ws_body = ws_res
+                if ws_status in (200, 201):
+                    if force_tcp:
+                        ws_body = _prefer_tcp_candidates(ws_body)
+                    return ws_status, "application/sdp", ws_body.encode("utf-8")
+                if ws_status == 404:
+                    return 404, "text/plain", ws_body.encode("utf-8")
+
         upstream = (
             f"{self.mosaic_url}/api/webrtc/{stream}"
             if is_mosaic
             else f"{self.go2rtc_url}/api/webrtc?src={stream}"
         )
-        forward_body = (
-            _strip_udp_candidates(raw_body.decode("utf-8", errors="replace")).encode("utf-8")
-            if force_tcp and "sdp" in content_type.lower()
-            else raw_body
-        )
         timeout = aiohttp.ClientTimeout(total=12 if is_mosaic else 8)
-        session = async_get_clientsession(self.hass)
         async with session.post(
             upstream,
             data=forward_body,

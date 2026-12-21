@@ -1,16 +1,6 @@
-import {
-  createPlaybackWatchdog,
-  readInboundVideoMetrics,
-  releaseVideoElement,
-  snapVideoToLiveEdge,
-} from "../core/media.js";
-import {
-  computeRecoveryTarget,
-  createTransportHandle,
-  resolveStreamTarget,
-  shouldResyncLiveEdge,
-  startWebRtcSlot,
-} from "./fullscreen-transports.js";
+import { HeroPreviewController } from "../core/hero-transition.js";
+import { createPlaybackWatchdog, readInboundVideoMetrics, releaseVideoElement, snapVideoToLiveEdge } from "../core/media.js";
+import { computeRecoveryTarget, createTransportHandle, resolveStreamTarget, shouldResyncLiveEdge, startWebRtcSlot } from "./fullscreen-transports.js";
 
 const MAIN_WEBRTC_STALL_MS = 5200;
 const SUB_WEBRTC_STALL_MS = 4200;
@@ -24,9 +14,10 @@ const LIVE_EDGE_RESYNC_COOLDOWN_MS = 2500;
  * and last-resort transport continuity (WebRTC -> MP4 -> JPG with recovery).
  */
 export class FullscreenStreamController {
-  constructor({ videoEl, stagingVideoEl = null, fallbackImgEl, loadingEl, urlBuilder, sendWebRtcOffer, onStatus, onProfileChange, preferMp4 = false, isExternal = false }) {
+  constructor({ videoEl, stagingVideoEl = null, stageEl = null, fallbackImgEl, loadingEl, urlBuilder, sendWebRtcOffer, onStatus, onProfileChange, preferMp4 = false, isExternal = false }) {
     Object.assign(this, {
       _activeVideo: videoEl, _stagingVideo: stagingVideoEl, _fallbackImg: fallbackImgEl, _loadingEl: loadingEl,
+      _heroCtrl: new HeroPreviewController(stageEl, loadingEl),
       _urlBuilder: urlBuilder, _sendOffer: sendWebRtcOffer, _onStatus: onStatus, _onProfileChange: onProfileChange,
       _preferMp4: Boolean(preferMp4), _isExternal: Boolean(isExternal), _active: false, _cam: null, _activeKey: "", _activeStreamName: "", _desiredQuality: "main",
       _activeProfile: "main", _profileReason: "normal", _transport: "WebRTC", _fps: null, _hasVisibleFrame: false,
@@ -34,6 +25,10 @@ export class FullscreenStreamController {
       _startTimer: null, _statsTimer: null, _recoveryTimer: null, _lastMetrics: null,
       _lastResyncAt: 0, _swapGeneration: 0, _pendingTargetKey: "", _lastEmittedProfileKey: "",
     });
+  }
+
+  setHeroPreview(hero) {
+    if (hero) this._heroCtrl.mount(hero);
   }
 
   _hasDistinctSub(cam) {
@@ -133,6 +128,7 @@ export class FullscreenStreamController {
       this._stagingVideo.classList.add("stream-staging");
     }
     this._loadingEl.classList.add("hidden");
+    this._heroCtrl.dismissSmooth();
     this._emit();
     if (this._watchdog) this._watchdog.stop();
     this._watchdog = createPlaybackWatchdog({ videoEl: this._activeVideo, stallMs, liveDriftSec: 0.5, getMode: () => mode, onStall });
@@ -199,7 +195,7 @@ export class FullscreenStreamController {
     this._lastMetrics = null;
     this._closeActiveRtc();
     this._transport = kind;
-    if (kind === "JPG") this._hasVisibleFrame = false;
+    if (kind === "JPG") { this._hasVisibleFrame = false; this._heroCtrl.clear(); }
     this._emit();
     this._notifyProfileChange();
     const gen = this._swapGeneration;
@@ -211,7 +207,7 @@ export class FullscreenStreamController {
       cam,
       streamName,
       isStale: () => !this._active || gen !== this._swapGeneration,
-      onMp4Ready: () => { this._hasVisibleFrame = true; this._emit(); },
+      onMp4Ready: () => { this._hasVisibleFrame = true; this._heroCtrl.dismissSmooth(); this._emit(); },
       onMp4Failure: () => this._activateTransport("JPG", cam),
     });
     this._scheduleTransportRecovery();
@@ -330,7 +326,7 @@ export class FullscreenStreamController {
       return this._notifyProfileChange();
     }
     if (this._preferMp4) {
-      if (!isSameCam) this.stop();
+      if (!isSameCam) this.stop({ preserveHeroFor: cam.camera_id });
       Object.assign(this, { _active: true, _cam: cam, _activeKey: key, _activeStreamName: resolved.streamName, _desiredQuality: resolved.desiredQuality, _activeProfile: resolved.profile, _profileReason: resolved.reason });
       this._activateTransport("MP4", cam, resolved.streamName);
       if (typeof onSwapped === "function") onSwapped();
@@ -342,7 +338,7 @@ export class FullscreenStreamController {
       return this._startHotSwap(cam, { profile: resolved.profile, streamName: resolved.streamName, reason: resolved.reason, onSwapped });
     }
 
-    this.stop();
+    this.stop({ preserveHeroFor: cam.camera_id });
     Object.assign(this, { _active: true, _cam: cam, _activeKey: key, _activeStreamName: resolved.streamName, _desiredQuality: resolved.desiredQuality, _activeProfile: resolved.profile, _profileReason: resolved.reason, _transport: "WebRTC", _fps: null });
     this._emit();
     this._notifyProfileChange();
@@ -352,7 +348,7 @@ export class FullscreenStreamController {
     this._startTimer = setTimeout(() => {
       if (!this._active || gen !== this._swapGeneration || this._activeKey !== key) return;
       this._connectDirectWebRtc(cam, resolved.profile, resolved.streamName, resolved.reason);
-    }, 60);
+    }, 20);
   }
 
   start(cam, quality = "main") {
@@ -378,9 +374,10 @@ export class FullscreenStreamController {
     return snapped;
   }
 
-  stop() {
+  stop({ preserveHeroFor = null } = {}) {
     this._active = false;
     this._swapGeneration += 1;
+    if (!preserveHeroFor || !this._heroCtrl.matchesCamera(preserveHeroFor)) this._heroCtrl.clear();
     Object.assign(this, { _cam: null, _activeKey: "", _activeStreamName: "", _activeProfile: "main", _profileReason: "normal", _fps: null, _hasVisibleFrame: false, _lastMetrics: null, _lastEmittedProfileKey: "" });
     clearTimeout(this._startTimer);
     this._startTimer = null;

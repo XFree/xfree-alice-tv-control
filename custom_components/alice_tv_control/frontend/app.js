@@ -1,4 +1,5 @@
 import { CameraApiClient, CameraWsTransport, normalizeGridLayout, normalizeGridMode, resolveDeviceSessionId, stripTokenFromUrl } from "./core/api.js";
+import { captureGridCameraFrame } from "./core/hero-transition.js";
 import { computeOptimisticState } from "./core/optimistic.js";
 import { applyDeviceProfile, resolveEffectiveGridMode } from "./core/view-profile.js";
 import { BaseLightElement, defineElement } from "./core/wc.js";
@@ -49,11 +50,9 @@ export class AliceCameraApp extends BaseLightElement {
     this._cameras = s0.cameras || [];
     this._gridMode = normalizeGridMode(s0.grid_mode || "mosaic");
     this._gridLayout = normalizeGridLayout(s0.grid_layout || "auto");
-    this._page = 1;
-    this._totalPages = 1;
+    this._page = 1; this._totalPages = 1;
     this._gridModeOverride = this._boot.gridModeOverride ? normalizeGridMode(this._boot.gridModeOverride) : null;
-    this._mosaicStatus = null;
-    this._webrtcLiveCount = 0;
+    this._mosaicStatus = null; this._webrtcLiveCount = 0;
     this._ptzStepSeconds = Number(s0.ptz_step_seconds) || 0.3;
     this._focusZone = "grid";
     this._deepLinkUrl = s0.deep_link || "alicecam://open";
@@ -358,11 +357,10 @@ export class AliceCameraApp extends BaseLightElement {
       ? this._cameras.find((c) => c.camera_id === this._state.active_camera) || this._cameras[0]
       : null;
     const effectiveFs = fsMode && Boolean(activeCam);
+    const fsActive = !this._settingsEl.isOpen && effectiveFs;
     const paused = this._settingsEl.isOpen || effectiveFs;
-
-    if (effectiveFs && activeCam) {
-      this._gridEl.focusCameraById(activeCam.camera_id);
-    }
+    const heroPreview = fsActive && !this._fsEl._active ? captureGridCameraFrame(this._gridEl, activeCam.camera_id) : null;
+    if (effectiveFs && activeCam) this._gridEl.focusCameraById(activeCam.camera_id);
 
     this._gridEl.setState({
       cameras: this._cameras,
@@ -375,11 +373,12 @@ export class AliceCameraApp extends BaseLightElement {
     });
 
     this._fsEl.setState({
-      active: !this._settingsEl.isOpen && effectiveFs,
+      active: fsActive,
       camera: activeCam,
       roomState: this._state,
       isTvSession: this._isTvSession,
       ptzStepSeconds: this._ptzStepSeconds,
+      heroPreview,
     });
     this._header.syncFocus();
   }

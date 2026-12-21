@@ -9,7 +9,6 @@ on:
 
 jobs:
   tests:
-    if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -46,14 +45,12 @@ jobs:
           done
 
   hassfest:
-    if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: home-assistant/actions/hassfest@master
 
   hacs:
-    if: ${{ github.server_url == 'https://github.com' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +60,7 @@ jobs:
 
   notify:
     needs: [tests, hassfest, hacs]
-    if: ${{ always() && github.server_url == 'https://github.com' }}
+    if: always()
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

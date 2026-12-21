@@ -144,25 +144,20 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._returnTimerEl = ctrls.returnTimerEl;
     this._holdReturnBtn = ctrls.holdReturnBtn;
 
+    this._stageEl = el("div", { class: "video-stage" }, [this._videoB, this._videoA, this._fallbackImg, this._loadingEl]);
     this._streamCtrl = new FullscreenStreamController({
       videoEl: this._videoA,
       stagingVideoEl: this._videoB,
+      stageEl: this._stageEl,
       fallbackImgEl: this._fallbackImg,
       loadingEl: this._loadingEl,
       urlBuilder: (p) => this._callbacks.urlBuilder(p),
       sendWebRtcOffer: (s, sdp) => this._callbacks.sendWebRtcOffer(s, sdp),
       preferMp4: Boolean(this._callbacks.preferMp4),
       isExternal: Boolean(this._callbacks.isExternal),
-      onStatus: (text) => {
-        if (this._transportEl) this._transportEl.textContent = text;
-      },
+      onStatus: (text) => { if (this._transportEl) this._transportEl.textContent = text; },
       onProfileChange: (info) =>
-        this._ptzQuality.handleProfileChange(
-          info,
-          this._active && this._cam ? this._cam.camera_id : null,
-          this._desiredQuality(this._cam),
-          this._qualityEl
-        ),
+        this._ptzQuality.handleProfileChange(info, this._active && this._cam ? this._cam.camera_id : null, this._desiredQuality(this._cam), this._qualityEl),
     });
 
     this._presetBarEl = el("div", { id: "preset-bar", class: "preset-bar hidden" });
@@ -171,9 +166,8 @@ export class AliceCameraFullscreen extends BaseLightElement {
 
     this.listen(this._videoA, "resize", () => this._streamCtrl && this._streamCtrl.updateResolution());
     this.listen(this._videoB, "resize", () => this._streamCtrl && this._streamCtrl.updateResolution());
-    const stageEl = el("div", { class: "video-stage" }, [this._videoB, this._videoA, this._fallbackImg, this._loadingEl]);
-    this.append(stageEl, this._ptzCrosshair, this._hudEl);
-    bindFullscreenInteractions(this, stageEl, this._hudEl);
+    this.append(this._stageEl, this._ptzCrosshair, this._hudEl);
+    bindFullscreenInteractions(this, this._stageEl, this._hudEl);
   }
 
   _post(action, extra = {}) {
@@ -226,7 +220,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._ptzQuality.onMotionEnd();
   }
 
-  setState({ active, camera, roomState, isTvSession = true, ptzStepSeconds = null }) {
+  setState({ active, camera, roomState, isTvSession = true, ptzStepSeconds = null, heroPreview = null }) {
     this._ensureDom();
     this._isTvSession = Boolean(isTvSession);
     if (Number.isFinite(Number(ptzStepSeconds)) && Number(ptzStepSeconds) > 0) this._ptzStepSeconds = Number(ptzStepSeconds);
@@ -254,6 +248,7 @@ export class AliceCameraFullscreen extends BaseLightElement {
     this._state = roomState || {};
     if (roomState && roomState.open_presets && camera.ptz && camera.ptz.presets && camera.ptz.presets.length) this._presetBarOpen = true;
     this.classList.remove("hidden");
+    if (heroPreview && this._streamCtrl) this._streamCtrl.setHeroPreview(heroPreview);
     this.render();
   }
 
