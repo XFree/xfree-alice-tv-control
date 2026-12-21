@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.8] - 2026-12-21
+
+- **Поддержка GitHub-токена для приватного репозитория `xfree-frigate-mosaic-proxy`:**
+  - `update.xfree_frigate_mosaic_proxy` (`update.py`) теперь автоматически подхватывает опциональный токен `mosaic_github_token` (или `github_token`) из `secrets.yaml` Home Assistant, позволяя отслеживать релизы приватного репозитория Мозаики на экране «Обновления» HA без открытия репозитория.
+
 ## [0.8.7] - 2026-12-21
 
 - **Отслеживание обновлений XFree Frigate Mosaic Proxy на экране «Обновления» Home Assistant:**

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from datetime import timedelta
 import logging
+from pathlib import Path
 import time
 from typing import Any
 
 import aiohttp
+import yaml
 from homeassistant.components.update import UpdateEntity, UpdateEntityFeature
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
@@ -137,12 +139,39 @@ class MosaicProxyUpdateEntity(UpdateEntity):
         }
         return True
 
+    async def _async_read_github_token(self) -> str:
+        """Читает опциональный GitHub-токен из options или HA secrets.yaml (server-side only)."""
+        opt_tok = str(self._entry.options.get("mosaic_github_token") or "").strip()
+        if opt_tok:
+            return opt_tok
+        secrets_path = Path(self.hass.config.path("secrets.yaml"))
+
+        def _read_sync() -> str:
+            if not secrets_path.is_file():
+                return ""
+            try:
+                data = yaml.safe_load(secrets_path.read_text(encoding="utf-8")) or {}
+            except (OSError, yaml.YAMLError):
+                return ""
+            if not isinstance(data, dict):
+                return ""
+            for key in ("mosaic_github_token", "github_token"):
+                val = str(data.get(key) or "").strip()
+                if val:
+                    return val
+            return ""
+
+        return await self.hass.async_add_executor_job(_read_sync)
+
     async def _fetch_github_latest(self, session: aiohttp.ClientSession) -> None:
         """Получает последний релиз XFree/xfree-frigate-mosaic-proxy с GitHub API."""
         headers = {
             "Accept": "application/vnd.github+json",
             "User-Agent": "alice-tv-control-ha",
         }
+        token = await self._async_read_github_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
         if self._github_etag:
             headers["If-None-Match"] = self._github_etag
         try:
