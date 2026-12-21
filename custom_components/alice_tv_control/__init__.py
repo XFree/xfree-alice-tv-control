@@ -1346,7 +1346,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                         area_id=eff_area,
                         speaker_id=speaker_id,
                         announce=True,
-                        show_on_tv=False,
+                        show_on_tv=True,
                     )
                 elif vision_match.service == "review_summary":
                     await _async_review_summary(

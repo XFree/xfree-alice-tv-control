@@ -124,6 +124,7 @@ export class AliceVisionOverlay extends BaseLightElement {
           selectedIdx: this._selectedIdx,
           urlBuilder: (u) => this._url(u),
           onSelectCard: (i, idx) => { this._selectedIdx = i; this._openEvent(idx, "clip"); },
+          onSelectPreset: (preset) => this._cfg.onLoadPreset && this._cfg.onLoadPreset(preset),
           onClose: () => this.close({ notifyServer: true }),
         })
       );

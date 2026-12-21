@@ -92,13 +92,9 @@ export class AliceCameraApp extends BaseLightElement {
     this.className = "app-root";
 
     this._header = createHeaderBar({
-      isTvSession: this._isTvSession,
-      onCastGrid: () => this._postAction("cast_to_tv", { argument: "grid" }),
-      onOpenInstall: () => this._installPrompt.open(),
-      onOpenSettings: () => this._openSettings(),
-      onRefresh: () => this._postAction("refresh"),
-      onPrevPage: () => this._stepPage(-1),
-      onNextPage: () => this._stepPage(1),
+      isTvSession: this._isTvSession, onOpenEvents: () => this._openEvents(), onCastGrid: () => this._postAction("cast_to_tv", { argument: "grid" }),
+      onOpenInstall: () => this._installPrompt.open(), onOpenSettings: () => this._openSettings(),
+      onRefresh: () => this._postAction("refresh"), onPrevPage: () => this._stepPage(-1), onNextPage: () => this._stepPage(1),
     });
 
     this._gridEl = el("alice-camera-grid", { id: "grid-view" });
@@ -168,7 +164,7 @@ export class AliceCameraApp extends BaseLightElement {
       },
     });
 
-    this._visionEl.configure({ urlBuilder: (p) => this._api.url(p), onDismiss: () => this._api.dismissVision(), onSelectEvent: (ref, mode) => this._api.showVisionEvent(ref, mode) });
+    this._visionEl.configure({ urlBuilder: (p) => this._api.url(p), onDismiss: () => this._api.dismissVision(), onSelectEvent: (ref, mode) => this._api.showVisionEvent(ref, mode), onLoadPreset: (p) => this._openEvents(p) });
 
     this._ws = new CameraWsTransport({
       token: this._boot.token || "",
@@ -310,6 +306,11 @@ export class AliceCameraApp extends BaseLightElement {
 
   _updateModeLabel() {
     this._header.modeLabel.textContent = formatGridModeBadge({ mode: this._effectiveGridMode(), mosaicStatus: this._mosaicStatus, webrtcLiveCount: this._webrtcLiveCount, cameraCount: this._cameras.length });
+  }
+
+  async _openEvents(preset) {
+    const res = await this._api.requestVisionSummary(preset || { period: "today", severity: "all", labels: ["person"] });
+    if (!res || !res.ok) this.showToast("Не удалось загрузить события Frigate");
   }
 
   _openSettings() {

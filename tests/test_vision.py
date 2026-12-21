@@ -336,6 +336,10 @@ def test_vision_voice_intents_generation_and_matching() -> None:
     assert m8 is not None and m8.service == "review_summary"
     assert m8.params["labels"] == ["person"] and "camera" not in m8.params
 
+    m8b = match_vision_voice_command("Кто был сегодня", aliases)
+    assert m8b is not None and m8b.service == "review_summary"
+    assert m8b.params["labels"] == ["person"] and "camera" not in m8b.params
+
     m9 = match_vision_voice_command("Найди людей в прихожей", [("camera_hallway", "прихожая")])
     assert m9 is not None and m9.service == "review_summary"
     assert m9.params == {

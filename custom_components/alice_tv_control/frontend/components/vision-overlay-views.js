@@ -27,7 +27,14 @@ export function renderLiveAnswerView(payload, { onClose }) {
   return banner;
 }
 
-export function renderEventsListView(payload, { selectedIdx, urlBuilder, onSelectCard, onClose }) {
+const VISION_PRESETS = [
+  { id: "people", label: "Люди сегодня", period: "today", severity: "all", labels: ["person"] },
+  { id: "today", label: "Все за сегодня", period: "today", severity: "alert", labels: null },
+  { id: "night", label: "Ночь", period: "night", severity: "alert", labels: null },
+  { id: "hour", label: "Час", period: "last_hour", severity: "all", labels: null },
+];
+
+export function renderEventsListView(payload, { selectedIdx, urlBuilder, onSelectCard, onSelectPreset, onClose }) {
   const events = Array.isArray(payload.events) ? payload.events : [];
   const sheet = el("div", { class: "vision-sheet" });
 
@@ -38,7 +45,16 @@ export function renderEventsListView(payload, { selectedIdx, urlBuilder, onSelec
     el("h2", { class: "vision-title" }, `Сводка ${payload.period_label || "за ночь"}`),
     el("span", { class: "vision-count" }, `${events.length}`)
   );
-  head.append(titleWrap, el("button", { class: "vision-btn", type: "button", onClick: onClose }, "Закрыть"));
+  const actions = el("div", { class: "vision-header-actions" });
+  if (onSelectPreset) {
+    const labelStr = String(payload.period_label || "").toLowerCase();
+    VISION_PRESETS.forEach((p) => {
+      const active = (p.id === "people" && labelStr.includes("люди")) || (p.id === "night" && labelStr.includes("ноч")) || (p.id === "hour" && labelStr.includes("час")) || (p.id === "today" && !labelStr.includes("люди") && labelStr.includes("сегодня"));
+      actions.append(el("button", { class: `vision-btn${active ? " vision-btn-primary" : ""}`, type: "button", onClick: () => onSelectPreset(p) }, p.label));
+    });
+  }
+  actions.append(el("button", { class: "vision-btn", type: "button", onClick: onClose }, "Закрыть"));
+  head.append(titleWrap, actions);
   sheet.append(head);
 
   if (events.length === 0) {
