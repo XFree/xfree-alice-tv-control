@@ -147,3 +147,67 @@ export function renderEventMediaView(payload, { hasList, urlBuilder, onSwitchMod
   sheet.append(footer);
   return sheet;
 }
+
+export function buildCommandsMenuItems(cameras = []) {
+  const items = [
+    { kind: "summary", badge: "События", title: "Кто был сегодня", phrase: "«Алиса, кто заходил в гости» / «кто был сегодня»", preset: { period: "today", severity: "all", labels: ["person"] } },
+    { kind: "summary", badge: "События", title: "Все события за сегодня", phrase: "«Алиса, покажи события»", preset: { period: "today", severity: "alert", labels: null } },
+    { kind: "summary", badge: "События", title: "Что было ночью", phrase: "«Алиса, что было ночью»", preset: { period: "night", severity: "alert", labels: null } },
+    { kind: "summary", badge: "События", title: "За последний час", phrase: "«Алиса, что было за последний час»", preset: { period: "last_hour", severity: "all", labels: null } },
+  ];
+  (Array.isArray(cameras) ? cameras : []).slice(0, 6).forEach((cam) => {
+    const id = cam && cam.camera_id;
+    const name = (cam && (cam.name || cam.camera_id)) || "";
+    if (!id || !name) return;
+    items.push({
+      kind: "describe",
+      badge: "AI Обзор",
+      title: `Что сейчас: ${name}`,
+      phrase: `«Алиса, расскажи про ${name}»`,
+      camera: id,
+    });
+  });
+  return items;
+}
+
+export function renderCommandsMenuView(payload, { selectedIdx, onExecute, onClose }) {
+  const items = Array.isArray(payload.items) ? payload.items : [];
+  const sheet = el("div", { class: "vision-sheet" });
+
+  const head = el("div", { class: "vision-header" });
+  const titleWrap = el("div", { class: "vision-title-wrap" });
+  titleWrap.append(
+    el("span", { class: "vision-pill" }, "Алиса и ИИ"),
+    el("h2", { class: "vision-title" }, "Быстрые команды и фразы")
+  );
+  head.append(titleWrap, el("button", { class: "vision-btn", type: "button", onClick: onClose }, "Закрыть"));
+  sheet.append(head);
+
+  const grid = el("div", { class: "vision-cmd-grid" });
+  items.forEach((item, i) => {
+    const card = el(
+      "button",
+      {
+        type: "button",
+        class: `vision-cmd-card${i === selectedIdx ? " focused" : ""}`,
+        dataset: { idx: String(i) },
+        onClick: () => onExecute(i, item),
+      },
+      [
+        el("span", { class: "vision-cmd-badge" }, item.badge || "Команда"),
+        el("span", { class: "vision-cmd-title" }, item.title || ""),
+        el("span", { class: "vision-cmd-phrase" }, item.phrase || ""),
+      ]
+    );
+    grid.append(card);
+  });
+  sheet.append(grid);
+
+  const footer = el("div", { class: "vision-footer" });
+  footer.append(
+    el("span", { class: "vision-hint" }, "Навигация в событиях голосом: «покажи событие 1» · «включи запись 1» · «следующее событие»"),
+    el("span", { class: "vision-keys-hint" }, "OK — выполнить · Back — закрыть")
+  );
+  sheet.append(footer);
+  return sheet;
+}

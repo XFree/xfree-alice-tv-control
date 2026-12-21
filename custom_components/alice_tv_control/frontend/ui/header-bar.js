@@ -33,6 +33,7 @@ export function formatGridModeBadge({
 export function createHeaderBar({
   isTvSession,
   onOpenEvents,
+  onOpenCommands,
   onCastGrid,
   onOpenInstall,
   onOpenSettings,
@@ -66,6 +67,12 @@ export function createHeaderBar({
     variant: "pill",
     id: "btn-events",
     onClick: onOpenEvents,
+  });
+  const btnCommands = button({
+    text: "Команды",
+    variant: "pill",
+    id: "btn-commands",
+    onClick: onOpenCommands,
   });
   const btnCastGrid = button({
     text: "На ТВ",
@@ -106,6 +113,7 @@ export function createHeaderBar({
       pagePill,
       btnNextPage,
       btnEvents,
+      btnCommands,
       btnCastGrid,
       btnHeaderInstall,
       btnSettings,
@@ -114,7 +122,7 @@ export function createHeaderBar({
     ]),
   ]);
 
-  const allBtns = [btnPrevPage, btnNextPage, btnEvents, btnCastGrid, btnHeaderInstall, btnSettings, btnRefresh];
+  const allBtns = [btnPrevPage, btnNextPage, btnEvents, btnCommands, btnCastGrid, btnHeaderInstall, btnSettings, btnRefresh];
   let focused = false;
   let focusIdx = 0;
 

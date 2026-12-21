@@ -23,26 +23,17 @@ export class AliceCameraApp extends BaseLightElement {
     super();
     this._boot = window.__ALICE_CAM_BOOTSTRAP__ || {};
     let inIframe = false;
-    try {
-      inIframe = window.self !== window.top;
-    } catch (_) {
-      inIframe = true;
-    }
+    try { inIframe = window.self !== window.top; } catch (_) { inIframe = true; }
     this._isPanel = Boolean(this._boot.isPanel) || inIframe;
     this._isExternal = Boolean(this._boot.isExternal);
     const tr = this._boot.transports || {};
     this._mosaicPreferMp4 = Array.isArray(tr.mosaic) ? tr.mosaic[0] === "mp4" : this._isExternal;
     this._cameraPreferMp4 = Array.isArray(tr.camera) ? tr.camera[0] === "mp4" : false;
-    this._isNative =
-      Boolean(window.AliceTvCamerasApp) || /AliceTvCamerasApp/i.test(navigator.userAgent);
+    this._isNative = Boolean(window.AliceTvCamerasApp) || /AliceTvCamerasApp/i.test(navigator.userAgent);
 
     const s0 = this._boot.state || {};
     this._area = this._boot.area || s0.area_id || "gostinaia";
-    this._sessionId = resolveDeviceSessionId({
-      isNative: this._isNative,
-      area: this._area,
-      explicitSession: this._boot.sessionId || "",
-    });
+    this._sessionId = resolveDeviceSessionId({ isNative: this._isNative, area: this._area, explicitSession: this._boot.sessionId || "" });
     this._isTvSession = this._sessionId.startsWith("tv:");
     this._ws = null;
     this._api = new CameraApiClient(this._boot.token || "", this._sessionId, null);
@@ -92,9 +83,10 @@ export class AliceCameraApp extends BaseLightElement {
     this.className = "app-root";
 
     this._header = createHeaderBar({
-      isTvSession: this._isTvSession, onOpenEvents: () => this._openEvents(), onCastGrid: () => this._postAction("cast_to_tv", { argument: "grid" }),
-      onOpenInstall: () => this._installPrompt.open(), onOpenSettings: () => this._openSettings(),
-      onRefresh: () => this._postAction("refresh"), onPrevPage: () => this._stepPage(-1), onNextPage: () => this._stepPage(1),
+      isTvSession: this._isTvSession, onOpenEvents: () => this._openEvents(), onOpenCommands: () => this._visionEl.openCommandsMenu(this._cameras),
+      onCastGrid: () => this._postAction("cast_to_tv", { argument: "grid" }), onOpenInstall: () => this._installPrompt.open(),
+      onOpenSettings: () => this._openSettings(), onRefresh: () => this._postAction("refresh"),
+      onPrevPage: () => this._stepPage(-1), onNextPage: () => this._stepPage(1),
     });
 
     this._gridEl = el("alice-camera-grid", { id: "grid-view" });
@@ -164,7 +156,7 @@ export class AliceCameraApp extends BaseLightElement {
       },
     });
 
-    this._visionEl.configure({ urlBuilder: (p) => this._api.url(p), onDismiss: () => this._api.dismissVision(), onSelectEvent: (ref, mode) => this._api.showVisionEvent(ref, mode), onLoadPreset: (p) => this._openEvents(p) });
+    this._visionEl.configure({ urlBuilder: (p) => this._api.url(p), onDismiss: () => this._api.dismissVision(), onSelectEvent: (ref, mode) => this._api.showVisionEvent(ref, mode), onLoadPreset: (p) => this._openEvents(p), onDescribeCamera: (c) => this._describeCamera(c) });
 
     this._ws = new CameraWsTransport({
       token: this._boot.token || "",
@@ -311,6 +303,11 @@ export class AliceCameraApp extends BaseLightElement {
   async _openEvents(preset) {
     const res = await this._api.requestVisionSummary(preset || { period: "today", severity: "all", labels: ["person"] });
     if (!res || !res.ok) this.showToast("Не удалось загрузить события Frigate");
+  }
+  async _describeCamera(camera) {
+    this.showToast("Анализирую камеру…");
+    const res = await this._api.describeVisionCamera(camera);
+    if (!res || !res.ok) this.showToast("Не удалось получить AI-обзор камеры");
   }
 
   _openSettings() {

@@ -57,6 +57,16 @@ def build_vision_intent_scenarios(
             "say": "Проверяю события за последний час.",
         },
         {
+            "id": "vision_today_summary",
+            "phrases": [
+                "покажи события",
+                "события за сегодня",
+                "что было сегодня",
+                "покажи события за сегодня",
+            ],
+            "say": "Проверяю события за сегодня.",
+        },
+        {
             "id": "vision_people_today",
             "phrases": [
                 "найди людей на камерах",
@@ -65,6 +75,15 @@ def build_vision_intent_scenarios(
                 "покажи людей на камерах",
             ],
             "say": "Ищу людей на камерах.",
+        },
+        {
+            "id": "vision_guests_today",
+            "phrases": [
+                "кто заходил в гости",
+                "кто заходил сегодня",
+                "кто приходил в гости",
+            ],
+            "say": "Проверяю кто заходил.",
         },
         {
             "id": "vision_show_current",
@@ -167,7 +186,10 @@ def match_vision_voice_command(
     if "последний час" in q and any(w in q for w in ("что было", "событ", "происход")):
         return VisionVoiceMatch("review_summary", {"period": "last_hour", "show_on_tv": True})
 
-    if "за сегодня" in q and any(w in q for w in ("что было", "событ", "сводк")):
+    if (
+        ("за сегодня" in q and any(w in q for w in ("что было", "событ", "сводк")))
+        or any(p in q for p in ("покажи события", "что было сегодня", "события сегодня"))
+    ):
         return VisionVoiceMatch("review_summary", {"period": "today", "show_on_tv": True})
 
     # 1.5. Поиск людей по всем камерам или по конкретной камере
@@ -179,6 +201,7 @@ def match_vision_voice_command(
             "люди на камер",
             "людей на камер",
             "кто приходил",
+            "кто заходил",
             "кто был",
             "люди в ",
             "люди на ",

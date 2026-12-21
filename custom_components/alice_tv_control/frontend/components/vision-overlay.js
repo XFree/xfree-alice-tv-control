@@ -3,7 +3,7 @@
  */
 
 import { BaseLightElement, defineElement } from "../core/wc.js";
-import { renderEventMediaView, renderEventsListView, renderLiveAnswerView } from "./vision-overlay-views.js";
+import { buildCommandsMenuItems, renderCommandsMenuView, renderEventMediaView, renderEventsListView, renderLiveAnswerView } from "./vision-overlay-views.js";
 
 export class AliceVisionOverlay extends BaseLightElement {
   constructor() {
@@ -106,6 +106,26 @@ export class AliceVisionOverlay extends BaseLightElement {
     if (this._cfg.onSelectEvent) this._cfg.onSelectEvent(ref, mode);
   }
 
+  openCommandsMenu(cameras = []) {
+    this._clearAutoHide();
+    this._selectedIdx = 0;
+    this._payload = { view: "commands_menu", items: buildCommandsMenuItems(cameras) };
+    this.classList.remove("hidden");
+    this._render();
+    if (this._cfg.onStateChange) this._cfg.onStateChange(true);
+  }
+
+  _executeCommand(i, item) {
+    this._selectedIdx = i;
+    if (!item) return;
+    if (item.kind === "summary" && this._cfg.onLoadPreset) {
+      this._cfg.onLoadPreset(item.preset);
+    } else if (item.kind === "describe" && this._cfg.onDescribeCamera) {
+      this.close({ notifyServer: false });
+      this._cfg.onDescribeCamera(item.camera);
+    }
+  }
+
   _render() {
     this._stopVideo();
     this.innerHTML = "";
@@ -128,6 +148,16 @@ export class AliceVisionOverlay extends BaseLightElement {
           onClose: () => this.close({ notifyServer: true }),
         })
       );
+    } else if (view === "commands_menu") {
+      this.classList.remove("vision-banner-mode");
+      this.classList.add("vision-backdrop");
+      this.append(
+        renderCommandsMenuView(this._payload, {
+          selectedIdx: this._selectedIdx,
+          onExecute: (i, item) => this._executeCommand(i, item),
+          onClose: () => this.close({ notifyServer: false }),
+        })
+      );
     } else if (view === "event_media") {
       this.classList.remove("vision-banner-mode");
       this.classList.add("vision-backdrop");
@@ -144,7 +174,7 @@ export class AliceVisionOverlay extends BaseLightElement {
   }
 
   _updateCardFocus() {
-    const cards = this.querySelectorAll(".vision-card");
+    const cards = this.querySelectorAll(".vision-card, .vision-cmd-card");
     cards.forEach((c, i) => {
       c.classList.toggle("focused", i === this._selectedIdx);
       if (i === this._selectedIdx && c.scrollIntoView) c.scrollIntoView({ block: "nearest", inline: "nearest" });
@@ -158,6 +188,14 @@ export class AliceVisionOverlay extends BaseLightElement {
     if (view === "live_answer") {
       if (key === "Enter") { this.close({ notifyServer: true }); return true; }
       return false;
+    }
+    if (view === "commands_menu") {
+      const items = Array.isArray(this._payload.items) ? this._payload.items : [];
+      if (items.length === 0) return true;
+      if (key === "ArrowRight" || key === "ArrowDown") { this._selectedIdx = (this._selectedIdx + 1) % items.length; this._updateCardFocus(); return true; }
+      if (key === "ArrowLeft" || key === "ArrowUp") { this._selectedIdx = (this._selectedIdx - 1 + items.length) % items.length; this._updateCardFocus(); return true; }
+      if (key === "Enter") { this._executeCommand(this._selectedIdx, items[this._selectedIdx]); return true; }
+      return true;
     }
     if (view === "events_overlay") {
       const events = Array.isArray(this._payload.events) ? this._payload.events : [];

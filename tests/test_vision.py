@@ -482,6 +482,12 @@ def test_vision_scenarios_fit_yandex_phrases_limit() -> None:
         for p in phrases:
             assert yandex_allowed.match(p), f"Недопустимые символы в фразе Яндекса: {p!r}"
 
+    # Проверяем новые разговорные фразы
+    m_guest = match_vision_voice_command("кто заходил в гости", [("camera_street_pole", "улица")])
+    assert m_guest and m_guest.service == "review_summary" and m_guest.params["labels"] == ["person"]
+    m_today = match_vision_voice_command("покажи события", [])
+    assert m_today and m_today.service == "review_summary" and m_today.params["period"] == "today"
+
 
 def test_router_rejects_invalid_yandex_phrase_fail_fast() -> None:
     spec = importlib.util.spec_from_file_location(

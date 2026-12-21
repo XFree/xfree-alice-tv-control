@@ -30,6 +30,7 @@ from .const import (
     DEFAULT_CAMERAS_APK_URL,
     DOMAIN,
     PTZ_CAMERA_ACTIONS,
+    SERVICE_DESCRIBE_CAMERA,
     SERVICE_REVIEW_SUMMARY,
     SERVICE_SHOW_EVENT,
     SERVICE_SYNC_INTENTS,
@@ -963,13 +964,31 @@ class TvCamerasWsView(HomeAssistantView):
             )
             await _send_reply(req_id, ok=True, data=res)
 
+        async def _handle_vision_describe(req_id: Any, data: dict[str, Any]) -> None:
+            cam = str(data.get("camera") or "").strip()
+            if not cam:
+                await _send_reply(req_id, ok=False, error="camera required")
+                return
+            res = await hass.services.async_call(
+                DOMAIN,
+                SERVICE_DESCRIBE_CAMERA,
+                service_data={
+                    "camera": cam,
+                    "area_id": aid,
+                    "announce": False,
+                    "show_on_tv": True,
+                },
+                blocking=True,
+                return_response=True,
+            )
+            await _send_reply(req_id, ok=True, data=res)
+
         async def _handle_vision_show_event(req_id: Any, data: dict[str, Any]) -> None:
             ref = data.get("ref", "last")
             mode = "snapshot" if str(data.get("mode") or "clip") == "snapshot" else "clip"
             res = await hass.services.async_call(
                 DOMAIN,
-                SERVICE_REVIEW_SUMMARY,
-    SERVICE_SHOW_EVENT,
+                SERVICE_SHOW_EVENT,
                 service_data={
                     "ref": ref,
                     "mode": mode,
@@ -1032,6 +1051,8 @@ class TvCamerasWsView(HomeAssistantView):
                     await _send_reply(req_id, ok=True, data={"ok": True})
                 elif mtype == "vision_summary":
                     _spawn(_handle_vision_summary(req_id, data))
+                elif mtype == "vision_describe":
+                    _spawn(_handle_vision_describe(req_id, data))
                 elif mtype == "vision_show_event":
                     _spawn(_handle_vision_show_event(req_id, data))
         except (asyncio.CancelledError, ConnectionResetError, aiohttp.ClientError):
